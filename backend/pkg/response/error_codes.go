@@ -207,6 +207,7 @@ const (
 	CodeExportFileExpired   = 17004 // 导出文件已过期
 	CodeExportTooManyRows   = 17005 // 数据量过大且无法异步导出
 	CodeExportEmptyData     = 17006 // 导出数据为空
+	CodeExportBusy          = 17007 // 导出任务繁忙
 
 	// ===== Cache management (#72, 18000-18999) =====
 	// Issue #72 listed 9500-9699; that range is the task module. Use 18000+.
