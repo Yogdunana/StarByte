@@ -211,7 +211,7 @@ func TestEngine_TimeoutLandsTerminalState(t *testing.T) {
 	})
 	task := &model.Task{
 		ID: uuid.New(), Name: "slow", Code: "slow", HandlerKey: "blocking_timeout_test",
-		Status: model.StatusActive, TimeoutSec: 1, MaxRetries: 3,
+		Status: model.StatusActive, TimeoutSec: 1, MaxRetries: 3, RetryCount: 2,
 		CronExpr: "0 0 0 * * *", NextRunAt: &now, CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, mem.CreateTask(ctx, task))
@@ -219,6 +219,9 @@ func TestEngine_TimeoutLandsTerminalState(t *testing.T) {
 	got, err := mem.GetTask(ctx, task.ID)
 	require.NoError(t, err)
 	assert.Equal(t, model.RunTimeout, got.LastStatus)
+	// 终态失败要清空连续重试计数，否则下一次 run 的 Attempt 会被历史计数污染。
+	assert.Equal(t, 0, got.RetryCount)
+	assert.NotNil(t, got.NextRunAt)
 
 	runs, total, err := mem.ListRuns(ctx, task.ID, 0, 10)
 	require.NoError(t, err)

@@ -145,12 +145,13 @@ func (e *Engine) onFail(ctx context.Context, task *model.Task, run *model.Run, e
 }
 
 // onAbort 处理超时与 panic：这两类失败不可重试，直接落终态，避免任务永久停在 running。
-// 不修改 RetryCount，保持它只表示“连续重试次数”，失败证据由 Run 状态、ErrorText 与 RunLog 承载。
+// RetryCount 归零与 onFail 的死信分支保持一致，否则后续 run 的 Attempt 会被历史重试次数污染。
 func (e *Engine) onAbort(ctx context.Context, task *model.Task, run *model.Run, execErr error) {
 	_ = e.repo.AddLog(ctx, &model.RunLog{
 		ID: uuid.New(), RunID: run.ID, Level: "error", Line: execErr.Error(), CreatedAt: e.now(),
 	})
 	run.ErrorText = execErr.Error()
+	task.RetryCount = 0
 	if errors.Is(execErr, ErrRunTimeout) {
 		run.Status = model.RunTimeout
 		task.LastStatus = model.RunTimeout
