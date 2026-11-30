@@ -180,11 +180,82 @@ func TestLockName(t *testing.T) {
 	assert.Equal(t, "scheduler:shard:east", lockName("abc", "east"))
 }
 
-func TestRunWithTimeoutWaitsForHandler(t *testing.T) {
+// 旧用例断言"超时后仍等 handler 返回"，等于把缺陷当成预期；改为验证超时立即返回。
+func TestRunWithTimeoutDoesNotWaitHandler(t *testing.T) {
+	start := time.Now()
 	err := runWithTimeout(context.Background(), 20*time.Millisecond, func(c context.Context) error {
 		<-c.Done()
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(300 * time.Millisecond)
 		return nil
 	})
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.ErrorIs(t, err, ErrRunTimeout)
+	assert.Less(t, time.Since(start), 200*time.Millisecond, "超时后不应等待 handler 返回")
+}
+
+func TestRunWithTimeoutRecoversPanic(t *testing.T) {
+	err := runWithTimeout(context.Background(), time.Second, func(_ context.Context) error {
+		panic("boom")
+	})
+	assert.ErrorIs(t, err, ErrRunPanic)
+}
+
+func TestEngine_TimeoutLandsTerminalState(t *testing.T) {
+	mem := newMemRepo()
+	eng := NewEngine(mem, nil, nil)
+	ctx := context.Background()
+	now := time.Now()
+	eng.now = func() time.Time { return now }
+	RegisterHandler("blocking_timeout_test", "阻塞任务（超时用例）", func(c context.Context, _ string, _ func(string)) error {
+		<-c.Done()
+		return c.Err()
+	})
+	task := &model.Task{
+		ID: uuid.New(), Name: "slow", Code: "slow", HandlerKey: "blocking_timeout_test",
+		Status: model.StatusActive, TimeoutSec: 1, MaxRetries: 3,
+		CronExpr: "0 0 0 * * *", NextRunAt: &now, CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, mem.CreateTask(ctx, task))
+	eng.dispatch(*task, true)
+	got, err := mem.GetTask(ctx, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RunTimeout, got.LastStatus)
+
+	runs, total, err := mem.ListRuns(ctx, task.ID, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	assert.Equal(t, model.RunTimeout, runs[0].Status)
+	assert.Contains(t, runs[0].ErrorText, "超时")
+}
+
+func TestEngine_PanicDoesNotKillEngine(t *testing.T) {
+	mem := newMemRepo()
+	eng := NewEngine(mem, nil, nil)
+	ctx := context.Background()
+	now := time.Now()
+	eng.now = func() time.Time { return now }
+	RegisterHandler("panic_test", "panic 任务（恢复用例）", func(_ context.Context, _ string, _ func(string)) error {
+		panic("boom")
+	})
+	bad := &model.Task{
+		ID: uuid.New(), Name: "panic", Code: "panic", HandlerKey: "panic_test",
+		Status: model.StatusActive, TimeoutSec: 5, MaxRetries: 1, NextRunAt: &now,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, mem.CreateTask(ctx, bad))
+	eng.dispatch(*bad, true)
+	got, err := mem.GetTask(ctx, bad.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RunDead, got.LastStatus)
+
+	// panic 之后引擎仍能正常执行其它任务
+	ok := &model.Task{
+		ID: uuid.New(), Name: "ok", Code: "ok_after_panic", HandlerKey: "noop",
+		Status: model.StatusActive, TimeoutSec: 5, CronExpr: "0 0 0 * * *", NextRunAt: &now,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, mem.CreateTask(ctx, ok))
+	eng.dispatch(*ok, true)
+	got, err = mem.GetTask(ctx, ok.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RunSuccess, got.LastStatus)
 }
