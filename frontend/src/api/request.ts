@@ -95,8 +95,14 @@ request.interceptors.request.use(
 
 // 是否正在刷新 Token
 let isRefreshing = false;
-// 等待刷新的请求队列
-let pendingRequests: Array<(token: string) => void> = [];
+
+interface PendingRequest {
+  resolve: (token: string) => void;
+  reject: (reason: unknown) => void;
+}
+
+// 等待刷新的请求队列（需同时持有 reject，刷新失败时才能让排队请求结束）
+let pendingRequests: PendingRequest[] = [];
 
 // 响应拦截器
 request.interceptors.response.use(
@@ -150,8 +156,9 @@ request.interceptors.response.use(
           setRefreshToken(refresh_token);
 
           // 执行队列中的请求
-          pendingRequests.forEach((callback) => callback(access_token));
+          const queued = pendingRequests;
           pendingRequests = [];
+          queued.forEach((item) => item.resolve(access_token));
 
           // 重试当前请求
           originalRequest.headers.Authorization = `Bearer ${access_token}`;
@@ -159,6 +166,10 @@ request.interceptors.response.use(
         } catch {
           // 刷新失败：公开接口不硬跳转，并回传原始 401 给页面（/?next=）
           removeToken();
+          // 排队中的请求必须全部失败退出，否则调用方会永久停在 loading
+          const queued = pendingRequests;
+          pendingRequests = [];
+          queued.forEach((item) => item.reject(new Error(tx('登录已过期，请重新登录'))));
           if (!skipRedirect) {
             message.error(tx('登录已过期，请重新登录'));
             window.location.href = loginPath(window.location.pathname + window.location.search);
@@ -169,10 +180,13 @@ request.interceptors.response.use(
         }
       } else {
         // 正在刷新，加入队列等待
-        return new Promise((resolve) => {
-          pendingRequests.push((token: string) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            resolve(request(originalRequest));
+        return new Promise((resolve, reject) => {
+          pendingRequests.push({
+            reject,
+            resolve: (token: string) => {
+              originalRequest.headers.Authorization = `Bearer ${token}`;
+              resolve(request(originalRequest));
+            },
           });
         });
       }
