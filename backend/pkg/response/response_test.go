@@ -273,6 +273,7 @@ func TestHttpStatusFromCode(t *testing.T) {
 		{CodeBackupBusy, http.StatusConflict},
 		{CodeUserExists, http.StatusConflict},
 		{CodeMemberStudentExists, http.StatusConflict},
+		{CodeExportBusy, http.StatusConflict},
 		{CodeEmailUnverified, http.StatusForbidden},
 		{CodeTooManyReq, http.StatusTooManyRequests},
 		{CodeRateLimited, http.StatusTooManyRequests},
