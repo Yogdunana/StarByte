@@ -5,12 +5,20 @@ import { removeToken } from '@/utils/storage';
 
 vi.mock('antd', () => ({ message: { error: vi.fn() } }));
 
+// token 需随 setToken/removeToken 变化：请求拦截器每次都会用 getToken() 覆盖 Authorization，
+// 若始终返回旧 token，重放会再次 401 并无限刷新。
+const tokenState = vi.hoisted(() => ({ value: 'expired-token' }));
+
 vi.mock('@/utils/storage', () => ({
-  getToken: vi.fn(() => 'expired-token'),
+  getToken: vi.fn(() => tokenState.value),
   getRefreshToken: vi.fn(() => 'refresh-token'),
-  setToken: vi.fn(),
+  setToken: vi.fn((token: string) => {
+    tokenState.value = token;
+  }),
   setRefreshToken: vi.fn(),
-  removeToken: vi.fn(),
+  removeToken: vi.fn(() => {
+    tokenState.value = '';
+  }),
 }));
 
 // 自定义 adapter 不会像内置 adapter 那样按 status 自动 reject，需自己抛 AxiosError
@@ -37,6 +45,7 @@ beforeEach(() => {
 
 describe('request 401 刷新队列', () => {
   it('刷新失败时排队请求全部失败退出，不会永久挂起', async () => {
+    tokenState.value = 'expired-token';
     request.defaults.adapter = async (config) => unauthorized(config);
     let rejectRefresh: (reason: Error) => void = () => {};
     const refresh = new Promise((_resolve, reject) => {
@@ -60,7 +69,13 @@ describe('request 401 刷新队列', () => {
   });
 
   it('刷新成功后排队请求带新 token 重放', async () => {
+    tokenState.value = 'expired-token';
+    let attempts = 0;
     request.defaults.adapter = async (config) => {
+      attempts += 1;
+      if (attempts > 8) {
+        throw new Error('重放次数异常，疑似刷新死循环');
+      }
       const authorization = (config.headers as AxiosHeaders).get('Authorization');
       if (authorization !== 'Bearer new-token') {
         return unauthorized(config);
