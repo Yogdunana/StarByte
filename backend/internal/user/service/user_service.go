@@ -40,6 +40,9 @@ type UserService interface {
 	List(ctx context.Context, req *dto.ListUserRequest) ([]dto.UserListResponse, int64, error)
 	Create(ctx context.Context, req *dto.CreateUserRequest) (*dto.UserInfoResponse, error)
 	Update(ctx context.Context, id uuid.UUID, req *dto.UpdateUserRequest) (*dto.UserInfoResponse, error)
+	// GetByIDScoped / UpdateScoped 在数据权限范围内读取/更新用户；scope 为 nil 时等同无限制。
+	GetByIDScoped(ctx context.Context, viewer, id uuid.UUID, scope *rbacmodel.DataScopeCondition) (*dto.UserInfoResponse, error)
+	UpdateScoped(ctx context.Context, viewer, id uuid.UUID, req *dto.UpdateUserRequest, scope *rbacmodel.DataScopeCondition) (*dto.UserInfoResponse, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	UpdateProfile(ctx context.Context, userID string, req *dto.UpdateProfileRequest) error
 }
@@ -334,6 +337,75 @@ func (s *userService) Update(ctx context.Context, id uuid.UUID, req *dto.UpdateU
 	}
 
 	return s.GetByID(ctx, id)
+}
+
+// GetByIDScoped 在数据权限范围内读取用户详情。
+func (s *userService) GetByIDScoped(ctx context.Context, viewer, id uuid.UUID, scope *rbacmodel.DataScopeCondition) (*dto.UserInfoResponse, error) {
+	if err := s.ensureUserInScope(ctx, viewer, id, scope); err != nil {
+		return nil, err
+	}
+	return s.GetByID(ctx, id)
+}
+
+// UpdateScoped 在数据权限范围内更新用户。
+func (s *userService) UpdateScoped(ctx context.Context, viewer, id uuid.UUID, req *dto.UpdateUserRequest, scope *rbacmodel.DataScopeCondition) (*dto.UserInfoResponse, error) {
+	if err := s.ensureUserInScope(ctx, viewer, id, scope); err != nil {
+		return nil, err
+	}
+	return s.Update(ctx, id, req)
+}
+
+// ensureUserInScope 校验目标用户是否落在当前操作人的数据权限范围内。
+func (s *userService) ensureUserInScope(ctx context.Context, viewer, id uuid.UUID, scope *rbacmodel.DataScopeCondition) error {
+	if scope == nil || scope.IsEmpty() {
+		return nil
+	}
+	user, err := s.userRepo.GetByID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("get user: %w", err)
+	}
+	if user == nil {
+		return response.NewError(response.CodeNotFound, "用户不存在")
+	}
+	if userInScope(scope, viewer, user) {
+		return nil
+	}
+	return response.NewError(response.CodeForbidden, "无权操作该用户")
+}
+
+// userInScope 判定目标用户是否落在数据范围内。
+// 条件由 middleware.DataScopeMiddleware 生成，已知形态：空（全量）、IsSelf（仅本人）、
+// "1 = 0"（拒绝）、"department_id IN ?"（部门集合）。未知形态一律拒绝（fail-closed）。
+func userInScope(scope *rbacmodel.DataScopeCondition, viewer uuid.UUID, user *model.User) bool {
+	if scope == nil || scope.IsEmpty() {
+		return true
+	}
+	if scope.IsSelf {
+		return user.ID == viewer
+	}
+	if scope.Query == "1 = 0" {
+		return false
+	}
+	if !strings.HasPrefix(scope.Query, "department_id IN") || user.DepartmentID == nil {
+		return false
+	}
+	for _, arg := range scope.Args {
+		switch ids := arg.(type) {
+		case []uuid.UUID:
+			for _, deptID := range ids {
+				if deptID == *user.DepartmentID {
+					return true
+				}
+			}
+		case []interface{}:
+			for _, item := range ids {
+				if deptID, ok := item.(uuid.UUID); ok && deptID == *user.DepartmentID {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *userService) Delete(ctx context.Context, id uuid.UUID) error {

@@ -37,7 +37,7 @@ func TestUserManagementRequiresPermissions(t *testing.T) {
 	id := uuid.NewString()
 	r := testutil.NewEngine()
 	r.Use(func(c *gin.Context) { c.Set(auth.ContextKeyUserID, id); c.Next() })
-	RegisterUserRoutes(r.Group(""), NewUserHandler(&profileService{}), routeCache{})
+	RegisterUserRoutes(r.Group(""), NewUserHandler(&profileService{}), routeCache{}, nil, nil)
 	for _, route := range []struct{ method, path string }{{"GET", "/users"}, {"GET", "/users/" + id}, {"POST", "/users"}, {"PUT", "/users/" + id}, {"DELETE", "/users/" + id}} {
 		w := testutil.JSONRequest(t, r, route.method, route.path, nil, nil)
 		require.Equal(t, http.StatusForbidden, w.Code, route)
@@ -48,7 +48,7 @@ func TestProfileUsesCallerAndIgnoresPrivilegeFields(t *testing.T) {
 	svc := &profileService{}
 	r := testutil.NewEngine()
 	r.Use(func(c *gin.Context) { c.Set(auth.ContextKeyUserID, id); c.Next() })
-	RegisterUserRoutes(r.Group(""), NewUserHandler(svc), routeCache{})
+	RegisterUserRoutes(r.Group(""), NewUserHandler(svc), routeCache{}, nil, nil)
 	w := testutil.JSONRequest(t, r, "PUT", "/user/profile", map[string]interface{}{"real_name": "新姓名", "user_id": uuid.NewString(), "role_ids": []string{uuid.NewString()}, "status": 0, "phone": "", "email": ""}, nil)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, id, svc.caller)

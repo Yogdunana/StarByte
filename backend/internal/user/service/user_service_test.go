@@ -7,6 +7,7 @@ import (
 
 	"github.com/Yogdunana/StarByte/backend/internal/user/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/user/model"
+	rbacmodel "github.com/Yogdunana/StarByte/backend/internal/rbac/model"
 	"github.com/Yogdunana/StarByte/backend/pkg/config"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/Yogdunana/StarByte/backend/pkg/utils"
@@ -286,4 +287,67 @@ func TestChangePassword_DoesNotRevokeOnWrongOldPassword(t *testing.T) {
 	})
 	assert.Error(t, err)
 	revoker.AssertNotCalled(t, "RevokeAllUserSessions", mock.Anything, mock.Anything)
+}
+
+func TestUserInScope(t *testing.T) {
+	viewer := uuid.New()
+	deptA, deptB := uuid.New(), uuid.New()
+	crossDeptUser := &model.User{ID: uuid.New(), DepartmentID: &deptA}
+	noDeptUser := &model.User{ID: uuid.New()}
+
+	cases := []struct {
+		name   string
+		scope  *rbacmodel.DataScopeCondition
+		user   *model.User
+		expect bool
+	}{
+		{"nil 范围视为不限", nil, crossDeptUser, true},
+		{"空条件视为不限", &rbacmodel.DataScopeCondition{}, crossDeptUser, true},
+		{"仅本人-命中", &rbacmodel.DataScopeCondition{Query: "1 = 0", IsSelf: true}, &model.User{ID: viewer}, true},
+		{"仅本人-未命中", &rbacmodel.DataScopeCondition{Query: "1 = 0", IsSelf: true}, crossDeptUser, false},
+		{"部门命中", &rbacmodel.DataScopeCondition{Query: "department_id IN ?", Args: []interface{}{[]uuid.UUID{deptA}}}, crossDeptUser, true},
+		{"部门未命中", &rbacmodel.DataScopeCondition{Query: "department_id IN ?", Args: []interface{}{[]uuid.UUID{deptB}}}, crossDeptUser, false},
+		{"无部门用户被部门范围拒绝", &rbacmodel.DataScopeCondition{Query: "department_id IN ?", Args: []interface{}{[]uuid.UUID{deptA}}}, noDeptUser, false},
+		{"拒绝全部", &rbacmodel.DataScopeCondition{Query: "1 = 0"}, crossDeptUser, false},
+		{"未知形态 fail-closed", &rbacmodel.DataScopeCondition{Query: "owner_id = ?"}, crossDeptUser, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, userInScope(tc.scope, viewer, tc.user))
+		})
+	}
+}
+
+func TestUpdateScopedRejectsCrossDepartment(t *testing.T) {
+	repo := new(mockUserRepo)
+	svc := NewUserService(nil, repo, &config.JWTConfig{}, nil, nil)
+
+	targetID := uuid.New()
+	otherDept := uuid.New()
+	repo.On("GetByID", mock.Anything, targetID).
+		Return(&model.User{ID: targetID, DepartmentID: &otherDept}, nil).Once()
+
+	_, err := svc.UpdateScoped(context.Background(), uuid.New(), targetID, &dto.UpdateUserRequest{},
+		&rbacmodel.DataScopeCondition{Query: "department_id IN ?", Args: []interface{}{[]uuid.UUID{uuid.New()}}})
+
+	require.Error(t, err)
+	var appErr *response.AppError
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, response.CodeForbidden, appErr.Code)
+	repo.AssertNotCalled(t, "Update", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestGetByIDScopedAllowsSelfScope(t *testing.T) {
+	repo := new(mockUserRepo)
+	svc := NewUserService(nil, repo, &config.JWTConfig{}, nil, nil)
+
+	selfID := uuid.New()
+	self := &model.User{ID: selfID, Username: "self", RealName: "本人"}
+
+	repo.On("GetByID", mock.Anything, selfID).Return(self, nil)
+
+	result, err := svc.GetByIDScoped(context.Background(), selfID, selfID, &rbacmodel.DataScopeCondition{Query: "1 = 0", IsSelf: true})
+	require.NoError(t, err)
+	assert.Equal(t, selfID.String(), result.ID)
 }

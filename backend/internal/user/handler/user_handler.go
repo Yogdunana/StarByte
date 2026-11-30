@@ -6,6 +6,7 @@ import (
 	"github.com/Yogdunana/StarByte/backend/internal/user/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/user/service"
 	"github.com/Yogdunana/StarByte/backend/pkg/httpx"
+	"github.com/Yogdunana/StarByte/backend/pkg/middleware"
 	authmiddleware "github.com/Yogdunana/StarByte/backend/pkg/middleware/auth"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,11 @@ type UserHandler struct {
 // NewUserHandler 创建用户处理器
 func NewUserHandler(userService service.UserService) *UserHandler {
 	return &UserHandler{userService: userService}
+}
+
+// currentViewerID 从鉴权上下文解析当前操作人 ID，用于数据范围判定。
+func currentViewerID(c *gin.Context) (uuid.UUID, error) {
+	return uuid.Parse(authmiddleware.GetUserID(c))
 }
 
 // Register 注册
@@ -185,7 +191,13 @@ func (h *UserHandler) GetUser(c *gin.Context) {
 		return
 	}
 
-	result, err := h.userService.GetByID(c.Request.Context(), id)
+	viewer, err := currentViewerID(c)
+	if err != nil {
+		response.Error(c, response.NewUnauthorizedError("用户未认证"))
+		return
+	}
+
+	result, err := h.userService.GetByIDScoped(c.Request.Context(), viewer, id, middleware.GetDataScopeFromContext(c))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -257,7 +269,13 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	result, err := h.userService.Update(c.Request.Context(), id, &req)
+	viewer, err := currentViewerID(c)
+	if err != nil {
+		response.Error(c, response.NewUnauthorizedError("用户未认证"))
+		return
+	}
+
+	result, err := h.userService.UpdateScoped(c.Request.Context(), viewer, id, &req, middleware.GetDataScopeFromContext(c))
 	if err != nil {
 		response.Error(c, err)
 		return
