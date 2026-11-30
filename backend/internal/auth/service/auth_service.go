@@ -203,28 +203,48 @@ func (s *authService) RefreshToken(ctx context.Context, req *dto.RefreshTokenReq
 	}
 
 	return &dto.RefreshResponse{
-		AccessToken:  accessToken,
-		RefreshToken: newRefreshToken,
-		ExpiresIn:    int64(s.jwtConfig.AccessTokenExp),
+		AccessToken:      accessToken,
+		RefreshToken:     newRefreshToken,
+		ExpiresIn:        int64(s.jwtConfig.AccessTokenExp),
+		RefreshExpiresIn: int64(s.jwtConfig.RefreshTokenExp),
 	}, nil
 }
 
 // Logout invalidates the current access token (blacklist) and refresh token.
+// 写侧 fail-closed：黑名单写入与 refresh token 删除是关键步骤，任一失败都必须上报，
+// 否则会出现“提示已退出但令牌仍有效”；会话元数据删除失败只告警，不影响登出结果。
 func (s *authService) Logout(ctx context.Context, userID, tokenID, refreshToken string) error {
-	// Blacklist the access token
+	var failed bool
+	accessTTL := time.Duration(s.jwtConfig.AccessTokenExp) * time.Second
+
+	// Blacklist the access token（关键）
 	if tokenID != "" {
-		accessTTL := time.Duration(s.jwtConfig.AccessTokenExp) * time.Second
-		_ = s.authRepo.BlacklistToken(ctx, tokenID, accessTTL)
+		if err := s.authRepo.BlacklistToken(ctx, tokenID, accessTTL); err != nil {
+			logger.Error("logout: blacklist token failed",
+				zap.String("token_id", tokenID), zap.String("user_id", userID), zap.Error(err))
+			failed = true
+		}
 	}
 
-	// Delete the refresh token
+	// Delete the refresh token（关键）
 	if refreshToken != "" {
-		_ = s.authRepo.DeleteRefreshToken(ctx, refreshToken)
+		if err := s.authRepo.DeleteRefreshToken(ctx, refreshToken); err != nil {
+			logger.Error("logout: delete refresh token failed",
+				zap.String("user_id", userID), zap.Error(err))
+			failed = true
+		}
 	}
 
-	// Delete session metadata
+	// Delete session metadata（非关键：令牌已吊销，残留记录只影响会话列表展示）
 	if tokenID != "" {
-		_ = s.authRepo.DeleteSession(ctx, tokenID)
+		if err := s.authRepo.DeleteSession(ctx, tokenID); err != nil {
+			logger.Warn("logout: delete session failed",
+				zap.String("token_id", tokenID), zap.String("user_id", userID), zap.Error(err))
+		}
+	}
+
+	if failed {
+		return response.NewError(response.CodeInternalError, "登出未完全成功，请重试")
 	}
 
 	s.publishLogout(ctx, userID)

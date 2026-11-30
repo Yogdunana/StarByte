@@ -49,24 +49,30 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	setRefreshCookie(c, result.RefreshToken, result.RefreshExpiresIn)
 	response.OK(c, result)
 }
 
 // RefreshToken handles POST /api/v1/auth/refresh
 // @Summary 刷新 Token
-// @Description 使用 Refresh Token 刷新 Access Token（旋转机制：旧 Refresh Token 失效）
+// @Description 使用 Refresh Token 刷新 Access Token（旋转机制：旧 Refresh Token 失效）。浏览器可不传 body，改用 HttpOnly Cookie。
 // @Tags 认证
 // @Accept json
 // @Produce json
-// @Param request body dto.RefreshTokenRequest true "Refresh Token"
+// @Param request body dto.RefreshTokenRequest false "Refresh Token（可由 Cookie 提供）"
 // @Success 200 {object} response.Response{data=dto.RefreshResponse}
 // @Failure 400 {object} response.Response
 // @Failure 401 {object} response.Response
 // @Router /auth/refresh [post]
 func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	var req dto.RefreshTokenRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "参数错误: "+err.Error())
+	// 请求体可空：浏览器改用 HttpOnly Cookie 承载 refresh token
+	_ = c.ShouldBindJSON(&req)
+	if req.RefreshToken == "" {
+		req.RefreshToken = refreshTokenFromCookie(c)
+	}
+	if req.RefreshToken == "" {
+		response.Error(c, response.NewError(response.CodeRefreshTokenInvalid, "Refresh Token 无效"))
 		return
 	}
 
@@ -76,6 +82,8 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
+	// 旋转后的 refresh token 必须同步写回 Cookie
+	setRefreshCookie(c, result.RefreshToken, result.RefreshExpiresIn)
 	response.OK(c, result)
 }
 
@@ -97,8 +105,13 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 
 	var req dto.LogoutRequest
 	_ = c.ShouldBindJSON(&req) // best-effort: body is optional
+	if req.RefreshToken == "" {
+		req.RefreshToken = refreshTokenFromCookie(c)
+	}
 
 	err := h.authService.Logout(c.Request.Context(), userID, tokenID, req.RefreshToken)
+	// 无论业务结果如何都要清掉浏览器侧 Cookie，避免残留可用的 refresh token
+	clearRefreshCookie(c)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -336,6 +349,7 @@ func (h *AuthHandler) CASExchange(c *gin.Context) {
 		response.Error(c, err)
 		return
 	}
+	setRefreshCookie(c, result.RefreshToken, result.RefreshExpiresIn)
 	response.OK(c, result)
 }
 
@@ -370,6 +384,7 @@ func (h *AuthHandler) CASRegister(c *gin.Context) {
 		response.Error(c, err)
 		return
 	}
+	setRefreshCookie(c, result.RefreshToken, result.RefreshExpiresIn)
 	response.OK(c, result)
 }
 
@@ -481,7 +496,58 @@ func RegisterRoutes(
 const (
 	casStateCookie    = "starbyte_cas_state"
 	casReferrerPolicy = "no-referrer"
+
+	// refresh token 只放在 HttpOnly Cookie 中，前端 localStorage 不再持有任何令牌。
+	refreshCookieName = "starbyte_refresh_token"
+	// Path 限定在认证接口，普通业务请求不会携带该 Cookie。
+	refreshCookiePath = "/api/v1/auth"
 )
+
+// setRefreshCookie 将 refresh token 写入 HttpOnly Cookie，避免被 XSS 从 localStorage 读取。
+func setRefreshCookie(c *gin.Context, token string, maxAge int64) {
+	if token == "" {
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    token,
+		Path:     refreshCookiePath,
+		MaxAge:   int(maxAge),
+		HttpOnly: true,
+		Secure:   requestIsHTTPS(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// clearRefreshCookie 让浏览器立即丢弃 refresh Cookie（登出场景）。
+func clearRefreshCookie(c *gin.Context) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     refreshCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   requestIsHTTPS(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// refreshTokenFromCookie 读取浏览器 Cookie 中的 refresh token，取不到时返回空串。
+func refreshTokenFromCookie(c *gin.Context) string {
+	ck, err := c.Request.Cookie(refreshCookieName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(ck.Value)
+}
+
+// requestIsHTTPS 判定当前请求是否为 HTTPS（含反向代理终止 TLS 的情况）。
+func requestIsHTTPS(c *gin.Context) bool {
+	if c.Request.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
 
 // setCASReferrerPolicy 禁止浏览器把本站 Origin 当作 Referer 带给 authserver。
 // 校园网 openresty 对带 Referer: http://<站点>/ 的 /authserver/login 返回 404。

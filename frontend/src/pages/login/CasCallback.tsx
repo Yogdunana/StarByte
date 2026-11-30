@@ -63,7 +63,6 @@ const CasCallback: React.FC = () => {
         dispatch(
           setToken({
             accessToken: result.access_token,
-            refreshToken: result.refresh_token ?? '',
           }),
         );
         await dispatch(fetchCurrentUser()).unwrap();
