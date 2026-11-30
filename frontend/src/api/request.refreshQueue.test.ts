@@ -1,0 +1,91 @@
+import axios, { AxiosHeaders } from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import request from './request';
+import { removeToken } from '@/utils/storage';
+
+vi.mock('antd', () => ({ message: { error: vi.fn() } }));
+
+vi.mock('@/utils/storage', () => ({
+  getToken: vi.fn(() => 'expired-token'),
+  getRefreshToken: vi.fn(() => 'refresh-token'),
+  setToken: vi.fn(),
+  setRefreshToken: vi.fn(),
+  removeToken: vi.fn(),
+}));
+
+// 让拦截器里的 window.location.href 赋值不触发 jsdom 导航告警
+beforeEach(() => {
+  vi.restoreAllMocks();
+  Object.defineProperty(window, 'location', {
+    writable: true,
+    value: { pathname: '/dashboard', search: '', href: '' },
+  });
+});
+
+describe('request 401 刷新队列', () => {
+  it('刷新失败时排队请求全部失败退出，不会永久挂起', async () => {
+    request.defaults.adapter = async (config) => ({
+      data: {},
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: new AxiosHeaders(),
+      config,
+    });
+    let rejectRefresh: (reason: Error) => void = () => {};
+    const refresh = new Promise((_resolve, reject) => {
+      rejectRefresh = reject;
+    });
+    vi.spyOn(axios, 'post').mockReturnValue(refresh as never);
+
+    const first = request.get('/protected/a').catch((error: Error) => error);
+    // 等第一个请求进入「刷新中」，后续请求才会走队列
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = request.get('/protected/b').catch((error: Error) => error);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    rejectRefresh(new Error('refresh 500'));
+
+    const [firstError, secondError] = await Promise.all([first, second]);
+    expect(firstError).toBeInstanceOf(Error);
+    expect(secondError).toBeInstanceOf(Error);
+    expect((secondError as Error).message).toContain('登录已过期');
+    expect(removeToken).toHaveBeenCalled();
+  });
+
+  it('刷新成功后排队请求带新 token 重放', async () => {
+    request.defaults.adapter = async (config) => {
+      const authorization = (config.headers as AxiosHeaders).get('Authorization');
+      if (authorization === 'Bearer new-token') {
+        return {
+          data: { code: 0, data: { ok: true } },
+          status: 200,
+          statusText: 'OK',
+          headers: new AxiosHeaders(),
+          config,
+        };
+      }
+      return {
+        data: {},
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: new AxiosHeaders(),
+        config,
+      };
+    };
+    let resolveRefresh: (value: unknown) => void = () => {};
+    const refresh = new Promise((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.spyOn(axios, 'post').mockReturnValue(refresh as never);
+
+    const first = request.get('/protected/a');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = request.get('/protected/b');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    resolveRefresh({ data: { data: { access_token: 'new-token', refresh_token: 'new-refresh' } } });
+
+    await expect(first).resolves.toEqual({ ok: true });
+    await expect(second).resolves.toEqual({ ok: true });
+  });
+});
