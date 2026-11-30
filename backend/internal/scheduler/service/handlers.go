@@ -2,10 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+)
+
+// 超时与 panic 是两类不可重试失败，用哨兵错误让调用方区分并落不同终态。
+var (
+	ErrRunTimeout = errors.New("任务执行超时")
+	ErrRunPanic   = errors.New("任务执行 panic")
 )
 
 type JobHandler func(ctx context.Context, payload string, logf func(string)) error
@@ -98,16 +105,26 @@ func runWithTimeout(ctx context.Context, timeout time.Duration, fn func(context.
 	}
 	c, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// 容量 1：超时后主流程不再读取，执行协程写入不会阻塞，避免协程泄漏。
 	errCh := make(chan error, 1)
-	go func() { errCh <- fn(c) }()
+	go func() {
+		// handler 里的 panic 只能在协程内部 recover，否则整个进程退出。
+		defer func() {
+			if r := recover(); r != nil {
+				errCh <- fmt.Errorf("%w: %v", ErrRunPanic, r)
+			}
+		}()
+		errCh <- fn(c)
+	}()
 	select {
 	case err := <-errCh:
+		// handler 在超时之后才返回：无论它返回什么，都不能当成成功。
+		if c.Err() != nil {
+			return fmt.Errorf("%w: 超过 %s", ErrRunTimeout, timeout)
+		}
 		return err
 	case <-c.Done():
-		err := <-errCh
-		if err != nil {
-			return err
-		}
-		return c.Err()
+		// 不等待执行协程返回，否则超时形同虚设。
+		return fmt.Errorf("%w: 超过 %s", ErrRunTimeout, timeout)
 	}
 }
