@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
+// RunTimeout 是独立终态：任务已 hang，重试只会重复占用调度位。
 const (
 	RunPending  = "pending"
 	RunRunning  = "running"
@@ -13,6 +14,7 @@ const (
 	RunFailed   = "failed"
 	RunRetrying = "retrying"
 	RunDead     = "dead"
+	RunTimeout  = "timeout"
 )
 
 type Run struct {
