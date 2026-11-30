@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Yogdunana/StarByte/backend/internal/scheduler/model"
@@ -58,9 +59,15 @@ func (e *Engine) runLocked(ctx context.Context, task model.Task, manual bool, _ 
 		return
 	}
 	timeout := time.Duration(task.TimeoutSec) * time.Second
-	var logs []string
+	// 超时后主协程不再等待 handler，logs 会被两个协程并发读写，必须加锁。
+	var (
+		logs   []string
+		logsMu sync.Mutex
+	)
 	logf := func(line string) {
+		logsMu.Lock()
 		logs = append(logs, line)
+		logsMu.Unlock()
 		_ = e.repo.AddLog(ctx, &model.RunLog{
 			ID: uuid.New(), RunID: run.ID, Level: "info", Line: line, CreatedAt: e.now(),
 		})
@@ -70,10 +77,17 @@ func (e *Engine) runLocked(ctx context.Context, task model.Task, manual bool, _ 
 	})
 	fin := e.now()
 	run.FinishedAt = &fin
+	logsMu.Lock()
 	run.Output = strings.Join(logs, "\n")
+	logsMu.Unlock()
 	task.LastRunAt = &fin
 	task.UpdatedAt = fin
 	if err != nil {
+		// 超时与 panic 不重试：重试已 hang 或已崩溃的任务只会重复占用调度位。
+		if errors.Is(err, ErrRunTimeout) || errors.Is(err, ErrRunPanic) {
+			e.onAbort(ctx, &task, run, err)
+			return
+		}
 		e.onFail(ctx, &task, run, err)
 		return
 	}
@@ -125,6 +139,36 @@ func (e *Engine) onFail(ctx context.Context, task *model.Task, run *model.Run, e
 		if e.alerter != nil && task.CreatedBy != nil {
 			e.alerter.TaskFailed(ctx, *task.CreatedBy, task.Name, execErr.Error())
 		}
+	}
+	_ = e.repo.UpdateRun(ctx, run)
+	e.persistAfterRun(ctx, task)
+}
+
+// onAbort 处理超时与 panic：这两类失败不可重试，直接落终态，避免任务永久停在 running。
+// 不修改 RetryCount，保持它只表示“连续重试次数”，失败证据由 Run 状态、ErrorText 与 RunLog 承载。
+func (e *Engine) onAbort(ctx context.Context, task *model.Task, run *model.Run, execErr error) {
+	_ = e.repo.AddLog(ctx, &model.RunLog{
+		ID: uuid.New(), RunID: run.ID, Level: "error", Line: execErr.Error(), CreatedAt: e.now(),
+	})
+	run.ErrorText = execErr.Error()
+	if errors.Is(execErr, ErrRunTimeout) {
+		run.Status = model.RunTimeout
+		task.LastStatus = model.RunTimeout
+		logger.Warn("scheduler task timeout", zap.String("task", task.Code), zap.String("error", execErr.Error()))
+	} else {
+		run.Status = model.RunDead
+		task.LastStatus = model.RunDead
+		logger.Error("scheduler task panic", zap.String("task", task.Code), zap.String("error", execErr.Error()))
+	}
+	if task.IsCron() {
+		if n, err := nextRun(task.CronExpr, task.Timezone, e.now()); err == nil {
+			task.NextRunAt = n
+		}
+	} else {
+		task.NextRunAt = nil
+	}
+	if e.alerter != nil && task.CreatedBy != nil {
+		e.alerter.TaskFailed(ctx, *task.CreatedBy, task.Name, execErr.Error())
 	}
 	_ = e.repo.UpdateRun(ctx, run)
 	e.persistAfterRun(ctx, task)
