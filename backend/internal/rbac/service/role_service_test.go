@@ -47,6 +47,16 @@ func (s *stubPermissionCache) GetUserRoleCodes(context.Context, uuid.UUID) ([]st
 	return nil, nil
 }
 
+// fakeRoleRepo 只覆写 GetRoleIDsByUserID；本文件用例不会触达其他方法。
+type fakeRoleRepo struct {
+	repo.RoleRepo
+	RoleIDs []uuid.UUID
+}
+
+func (f *fakeRoleRepo) GetRoleIDsByUserID(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	return f.RoleIDs, nil
+}
+
 func requireForbidden(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
@@ -99,36 +109,22 @@ func TestAssignPermissions_DeniesMissingOperator(t *testing.T) {
 
 // 普通管理员不能修改自己所属角色的权限。
 func TestAssignPermissions_DeniesSelfOwnedRole(t *testing.T) {
-	db := testutil.OpenPostgres(t)
-	tx := db.Begin()
-	require.NoError(t, tx.Error)
-	defer tx.Rollback()
-
+	ctrl := gomock.NewController(t)
+	permissionRepo := repo.NewMockPermissionRepo(ctrl)
 	roleID := uuid.New()
-	role := model.Role{ID: roleID, Name: "S2 Self Role", Code: "s2_self_" + uuid.NewString()}
-	require.NoError(t, tx.Create(&role).Error)
+	operatorID := uuid.New()
 
 	permID := uuid.New()
-	perm := model.Permission{
-		ID: permID, Name: "Read Announcement", Code: "announcement:read_" + uuid.NewString(),
-		Type: model.PermissionTypeAPI, Status: 0,
-	}
-	require.NoError(t, tx.Create(&perm).Error)
+	permissionRepo.EXPECT().GetByIDs(gomock.Any(), nil, []uuid.UUID{permID}).
+		Return([]model.Permission{{ID: permID, Code: "announcement:read"}}, nil)
 
-	operatorID := uuid.New()
-	require.NoError(t, tx.Create(&model.UserRole{ID: uuid.New(), UserID: operatorID, RoleID: roleID}).Error)
-
-	cache := &stubPermissionCache{perms: []string{perm.Code}}
-	svc := NewRoleService(tx, repo.NewRoleRepo(tx), repo.NewPermissionRepo(tx), cache)
+	cache := &stubPermissionCache{perms: []string{"announcement:read"}}
+	svc := NewRoleService(nil, &fakeRoleRepo{RoleIDs: []uuid.UUID{roleID}}, permissionRepo, cache)
 
 	err := svc.AssignPermissions(context.Background(), operatorID, roleID, &dto.AssignPermissionsRequest{
 		PermissionIDs: []string{permID.String()},
 	})
 	requireForbidden(t, err)
-
-	var grants []model.RolePermission
-	require.NoError(t, tx.Where("role_id = ?", roleID).Find(&grants).Error)
-	assert.Empty(t, grants)
 }
 
 // 超级管理员不受授权上限限制。
