@@ -829,6 +829,47 @@ func TestLogout_OnlyAccessToken(t *testing.T) {
 	authRepo.AssertNotCalled(t, "DeleteRefreshToken")
 }
 
+func TestLogout_BlacklistFailure_ReturnsError(t *testing.T) {
+	svc, _, authRepo, _ := setupTestService()
+	ctx := context.Background()
+
+	authRepo.On("BlacklistToken", ctx, "token-jti-err", mock.Anything).Return(errors.New("redis unavailable"))
+	authRepo.On("DeleteRefreshToken", ctx, "refresh-token-err").Return(nil)
+	authRepo.On("DeleteSession", ctx, "token-jti-err").Return(nil)
+
+	err := svc.Logout(ctx, "user-123", "token-jti-err", "refresh-token-err")
+
+	requireAppCode(t, err, response.CodeInternalError)
+	// 关键步骤失败后仍尽力清理其余凭据，避免残留可用的 refresh token
+	authRepo.AssertCalled(t, "DeleteRefreshToken", ctx, "refresh-token-err")
+	authRepo.AssertCalled(t, "DeleteSession", ctx, "token-jti-err")
+}
+
+func TestLogout_DeleteRefreshTokenFailure_ReturnsError(t *testing.T) {
+	svc, _, authRepo, _ := setupTestService()
+	ctx := context.Background()
+
+	authRepo.On("BlacklistToken", ctx, "token-jti-ok", mock.Anything).Return(nil)
+	authRepo.On("DeleteRefreshToken", ctx, "refresh-token-err").Return(errors.New("redis unavailable"))
+	authRepo.On("DeleteSession", ctx, "token-jti-ok").Return(nil)
+
+	err := svc.Logout(ctx, "user-123", "token-jti-ok", "refresh-token-err")
+
+	requireAppCode(t, err, response.CodeInternalError)
+}
+
+func TestLogout_DeleteSessionFailure_NonCritical(t *testing.T) {
+	svc, _, authRepo, _ := setupTestService()
+	ctx := context.Background()
+
+	authRepo.On("BlacklistToken", ctx, "token-jti-ok", mock.Anything).Return(nil)
+	authRepo.On("DeleteRefreshToken", ctx, "refresh-token-ok").Return(nil)
+	authRepo.On("DeleteSession", ctx, "token-jti-ok").Return(errors.New("redis unavailable"))
+
+	// 会话元数据删除非关键：access/refresh 均已吊销，登出仍视为成功
+	assert.NoError(t, svc.Logout(ctx, "user-123", "token-jti-ok", "refresh-token-ok"))
+}
+
 func TestGetUserRolesAndPermissions_CacheErrorFailClosed(t *testing.T) {
 	svc, _, _, permCache := setupTestService()
 	ctx := context.Background()
