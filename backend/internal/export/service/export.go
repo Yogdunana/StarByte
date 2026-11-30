@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -11,14 +12,19 @@ import (
 	"github.com/Yogdunana/StarByte/backend/internal/export/model"
 	"github.com/Yogdunana/StarByte/backend/internal/export/repo"
 	"github.com/Yogdunana/StarByte/backend/pkg/locale"
+	"github.com/Yogdunana/StarByte/backend/pkg/logger"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/Yogdunana/StarByte/backend/pkg/storage"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // asyncRowThreshold is the row count that triggers background processing.
 // Tests may lower this (e.g. to 2) to exercise the goroutine path.
 var asyncRowThreshold = 10000
+
+// asyncConcurrency caps how many background exports run at the same time.
+var asyncConcurrency = 4
 
 // maxExportRows is a hard cap even for async jobs (error 17005).
 var maxExportRows = 1000000
@@ -47,10 +53,13 @@ type exportService struct {
 	repo     repo.ExportRepo
 	store    storage.ObjectStorage
 	notifier ReadyNotifier
+	// sem bounds concurrent background jobs; a full channel means the queue is
+	// saturated and new async requests are rejected explicitly (not dropped).
+	sem chan struct{}
 }
 
 func NewExportService(r repo.ExportRepo, store storage.ObjectStorage, notifier ReadyNotifier) ExportService {
-	return &exportService{repo: r, store: store, notifier: notifier}
+	return &exportService{repo: r, store: store, notifier: notifier, sem: make(chan struct{}, asyncConcurrency)}
 }
 
 func (s *exportService) ListTemplates() []dto.TemplateInfo {
@@ -70,19 +79,78 @@ func (s *exportService) ExportTable(ctx context.Context, format, userID string, 
 	}
 	copied := copyTableReq(req)
 	task := newTask(filenameOf(copied.Filename, format), format, userID)
+	if len(copied.Rows) > asyncRowThreshold {
+		if !s.tryAcquire() {
+			return nil, response.NewError(response.CodeExportBusy, "导出任务繁忙，请稍后重试")
+		}
+		if err := s.repo.SaveTask(ctx, task); err != nil {
+			s.release()
+			return nil, response.NewError(response.CodeInternalError, "创建导出任务失败")
+		}
+		s.startAsync(task.ID, format, userID, copied)
+		return toTaskDTO(task), nil
+	}
 	if err := s.repo.SaveTask(ctx, task); err != nil {
 		return nil, response.NewError(response.CodeInternalError, "创建导出任务失败")
-	}
-	if len(copied.Rows) > asyncRowThreshold {
-		go func() {
-			_ = s.runTableJob(context.Background(), task.ID, format, userID, copied)
-		}()
-		return toTaskDTO(task), nil
 	}
 	if err := s.runTableJob(ctx, task.ID, format, userID, copied); err != nil {
 		return nil, err
 	}
 	return s.loadDoneTask(ctx, task.ID)
+}
+
+// tryAcquire 尝试占用一个后台并发位，占不到说明队列已满。
+func (s *exportService) tryAcquire() bool {
+	select {
+	case s.sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *exportService) release() { <-s.sem }
+
+// startAsync 在后台执行导出，调用方必须已持有并发位。
+// 协程内必须 recover：goroutine panic 无法被外部捕获，会直接终止整个进程；
+// 失败与 panic 都要写回任务状态，避免任务永久停留在 running。
+func (s *exportService) startAsync(taskID, format, userID string, req *dto.TableExportRequest) {
+	go func() {
+		defer s.release()
+		defer func() {
+			if r := recover(); r != nil {
+				s.markFailed(taskID, fmt.Sprintf("导出任务异常终止: %v", r))
+				logger.Error("export async job panicked",
+					zap.String("task_id", taskID),
+					zap.String("format", format),
+					zap.String("user_id", userID),
+					zap.Any("panic", r),
+					zap.Stack("stack"),
+				)
+			}
+		}()
+		if err := s.runTableJob(context.Background(), taskID, format, userID, req); err != nil {
+			s.markFailed(taskID, err.Error())
+			logger.Error("export async job failed",
+				zap.String("task_id", taskID),
+				zap.String("format", format),
+				zap.String("user_id", userID),
+				zap.Error(err),
+			)
+		}
+	}()
+}
+
+// markFailed 兜底把任务置为失败态；写库本身失败时只记日志，不再向上抛。
+func (s *exportService) markFailed(taskID, msg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.failTask(ctx, taskID, msg); err != nil {
+		logger.Error("export async mark failed error",
+			zap.String("task_id", taskID),
+			zap.Error(err),
+		)
+	}
 }
 
 func (s *exportService) ExportTemplate(ctx context.Context, templateID, userID string, req *dto.TemplateExportRequest) (*dto.ExportTaskResponse, error) {
