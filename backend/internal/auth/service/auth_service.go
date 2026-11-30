@@ -203,9 +203,10 @@ func (s *authService) RefreshToken(ctx context.Context, req *dto.RefreshTokenReq
 	}
 
 	return &dto.RefreshResponse{
-		AccessToken:  accessToken,
-		RefreshToken: newRefreshToken,
-		ExpiresIn:    int64(s.jwtConfig.AccessTokenExp),
+		AccessToken:      accessToken,
+		RefreshToken:     newRefreshToken,
+		ExpiresIn:        int64(s.jwtConfig.AccessTokenExp),
+		RefreshExpiresIn: int64(s.jwtConfig.RefreshTokenExp),
 	}, nil
 }
 

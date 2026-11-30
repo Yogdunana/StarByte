@@ -11,11 +11,9 @@ const tokenState = vi.hoisted(() => ({ value: 'expired-token' }));
 
 vi.mock('@/utils/storage', () => ({
   getToken: vi.fn(() => tokenState.value),
-  getRefreshToken: vi.fn(() => 'refresh-token'),
   setToken: vi.fn((token: string) => {
     tokenState.value = token;
   }),
-  setRefreshToken: vi.fn(),
   removeToken: vi.fn(() => {
     tokenState.value = '';
   }),
@@ -99,9 +97,15 @@ describe('request 401 刷新队列', () => {
     const second = request.get('/protected/b');
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    resolveRefresh({ data: { data: { access_token: 'new-token', refresh_token: 'new-refresh' } } });
+    resolveRefresh({ data: { data: { access_token: 'new-token' } } });
 
     await expect(first).resolves.toEqual({ ok: true });
     await expect(second).resolves.toEqual({ ok: true });
+    // refresh 必须依赖 HttpOnly Cookie，而不是 body 中的 refresh_token
+    expect(axios.post).toHaveBeenCalledWith(
+      '/api/v1/auth/refresh',
+      {},
+      { withCredentials: true },
+    );
   });
 });
