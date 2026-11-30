@@ -315,7 +315,7 @@ func httpStatusFromCode(code int) int {
 		return http.StatusForbidden
 	case CodeNotFound, CodeScheduleNotFound, CodeCalendarNotFound, CodeScheduleAttendeeGone, CodeLeaveNotFound, CodeLeaveTypeNotFound, CodeBackupNotFound, CodeKnowledgeNotFound, CodeFeatureNotFound, CodeFeatureNoRollback:
 		return http.StatusNotFound
-	case CodeConflict, CodeBackupBusy, CodeKnowledgeConflict, CodeUserExists, CodeMemberStudentExists:
+	case CodeConflict, CodeBackupBusy, CodeKnowledgeConflict, CodeUserExists, CodeMemberStudentExists, CodeExportBusy:
 		return http.StatusConflict
 	case CodeTooManyReq, CodeRateLimited:
 		return http.StatusTooManyRequests

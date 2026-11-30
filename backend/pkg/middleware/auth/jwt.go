@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/Yogdunana/StarByte/backend/pkg/config"
+	"github.com/Yogdunana/StarByte/backend/pkg/logger"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
 )
 
 const (
@@ -154,8 +156,16 @@ func applyAccessToken(c *gin.Context, cfg *config.JWTConfig, rdb *redis.Client, 
 		blacklistKey := fmt.Sprintf("auth:blacklist:%s", claims.ID)
 		n, err := rdb.Exists(c.Request.Context(), blacklistKey).Result()
 		if err != nil {
-			_ = n
-		} else if n > 0 {
+			// 查询失败不能当成"未拉黑"：按 fail-closed 拒绝，否则 Redis 故障期间
+			// 已登出/被踢下线的令牌仍可用。公开路由只跳过身份注入，不整体拦截。
+			logger.Warn("token blacklist lookup failed",
+				zap.String("jti", claims.ID), zap.Error(err))
+			if required {
+				abortUnauthorized(c, "token revocation check unavailable")
+			}
+			return !required
+		}
+		if n > 0 {
 			if required {
 				abortUnauthorized(c, "token has been revoked")
 			}

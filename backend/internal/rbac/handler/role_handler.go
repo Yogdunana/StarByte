@@ -4,6 +4,7 @@ import (
 	"github.com/Yogdunana/StarByte/backend/internal/rbac/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/rbac/service"
 	"github.com/Yogdunana/StarByte/backend/pkg/middleware"
+	"github.com/Yogdunana/StarByte/backend/pkg/middleware/auth"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -210,6 +211,12 @@ func (h *RoleHandler) AssignPermissions(c *gin.Context) {
 		return
 	}
 
+	operatorID, err := uuid.Parse(auth.GetUserID(c))
+	if err != nil {
+		response.Error(c, response.NewUnauthorizedError("无效的用户身份"))
+		return
+	}
+
 	captureRoleBefore(c, id, func() (any, error) {
 		return h.roleService.GetByID(c.Request.Context(), id)
 	})
@@ -227,7 +234,7 @@ func (h *RoleHandler) AssignPermissions(c *gin.Context) {
 		}
 	}
 
-	if err := h.roleService.AssignPermissions(c.Request.Context(), id, &req); err != nil {
+	if err := h.roleService.AssignPermissions(c.Request.Context(), operatorID, id, &req); err != nil {
 		response.Error(c, err)
 		return
 	}

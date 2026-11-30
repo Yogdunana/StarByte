@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"github.com/xuri/excelize/v2"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,6 +222,79 @@ func TestExport_TooManyRows(t *testing.T) {
 	_, err := svc.ExportTable(context.Background(), "csv", "", sampleReq(2))
 	require.Error(t, err)
 	assert.Equal(t, response.CodeExportTooManyRows, err.(*response.AppError).Code)
+}
+
+// panicRepo 在落盘文件时 panic，用来验证异步协程的 recover。
+type panicRepo struct{ repo.ExportRepo }
+
+func (p panicRepo) SaveFile(context.Context, *model.FileMeta) error { panic("boom") }
+
+// failFileRepo 模拟存储写失败，用来验证异步错误不会被吞掉。
+type failFileRepo struct{ repo.ExportRepo }
+
+func (f failFileRepo) SaveFile(context.Context, *model.FileMeta) error {
+	return errors.New("redis down")
+}
+
+func TestExport_AsyncPanicMarksFailed(t *testing.T) {
+	old := asyncRowThreshold
+	asyncRowThreshold = 2
+	defer func() { asyncRowThreshold = old }()
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	svc := NewExportService(panicRepo{repo.NewRedisRepo(rdb)}, nil, nil)
+
+	out, err := svc.ExportTable(context.Background(), "csv", testUserID, sampleReq(3))
+	require.NoError(t, err)
+	require.NotEmpty(t, out.TaskID)
+
+	require.Eventually(t, func() bool {
+		got, err := svc.GetTask(context.Background(), out.TaskID, testUserID, false)
+		return err == nil && got.Status == model.StatusFailed && strings.Contains(got.Error, "异常终止")
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestExport_AsyncFailureMarksFailed(t *testing.T) {
+	old := asyncRowThreshold
+	asyncRowThreshold = 2
+	defer func() { asyncRowThreshold = old }()
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	svc := NewExportService(failFileRepo{repo.NewRedisRepo(rdb)}, nil, nil)
+
+	out, err := svc.ExportTable(context.Background(), "csv", testUserID, sampleReq(3))
+	require.NoError(t, err)
+	require.NotEmpty(t, out.TaskID)
+
+	require.Eventually(t, func() bool {
+		got, err := svc.GetTask(context.Background(), out.TaskID, testUserID, false)
+		return err == nil && got.Status == model.StatusFailed && got.Error != ""
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
+func TestExport_AsyncBusyRejected(t *testing.T) {
+	old := asyncRowThreshold
+	asyncRowThreshold = 2
+	defer func() { asyncRowThreshold = old }()
+
+	svc, _ := newTestSvc(t)
+	impl := svc.(*exportService)
+	for i := 0; i < cap(impl.sem); i++ {
+		impl.sem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(impl.sem); i++ {
+			<-impl.sem
+		}
+	}()
+
+	_, err := svc.ExportTable(context.Background(), "csv", testUserID, sampleReq(3))
+	require.Error(t, err)
+	assert.Equal(t, response.CodeExportBusy, err.(*response.AppError).Code)
 }
 
 func TestFilenameAndSheetHelpers(t *testing.T) {

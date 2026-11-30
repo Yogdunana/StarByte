@@ -11,8 +11,9 @@ type LoginRequest struct {
 }
 
 // RefreshTokenRequest 刷新 Token 请求
+// refresh_token 可省略：浏览器改用 HttpOnly Cookie 承载，移动端仍可在 body 中传递。
 type RefreshTokenRequest struct {
-	RefreshToken string `json:"refresh_token" binding:"required"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 // ChangePasswordRequest 修改密码请求
@@ -113,7 +114,8 @@ type UserInfo struct {
 
 // RefreshResponse 刷新 Token 响应
 type RefreshResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	ExpiresIn        int64  `json:"expires_in"`
+	RefreshExpiresIn int64  `json:"refresh_expires_in"`
 }
