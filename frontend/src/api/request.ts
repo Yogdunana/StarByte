@@ -2,7 +2,7 @@ import i18n from '@/i18n';
 import { tx } from '@/i18n/text';
 import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosError } from 'axios';
 import { message } from 'antd';
-import { getToken, getRefreshToken, setToken, setRefreshToken, removeToken } from '@/utils/storage';
+import { getToken, setToken, removeToken } from '@/utils/storage';
 import { handleApiError, isCanceledError } from './error';
 import { loginPath } from '@/utils/nextPath';
 
@@ -18,6 +18,8 @@ const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 const request: AxiosInstance = axios.create({
   baseURL,
   timeout: 30000,
+  // 跨域部署时允许携带 HttpOnly refresh Cookie；同源部署下该选项无副作用
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -104,6 +106,25 @@ interface PendingRequest {
 // 等待刷新的请求队列（需同时持有 reject，刷新失败时才能让排队请求结束）
 let pendingRequests: PendingRequest[] = [];
 
+// 使用 HttpOnly Cookie 刷新 access token；并发场景下只发一个请求（single-flight）。
+let refreshPromise: Promise<string> | null = null;
+
+export function refreshAccessToken(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${baseURL}/auth/refresh`, {}, { withCredentials: true })
+      .then((response) => {
+        const accessToken: string = response.data.data.access_token;
+        setToken(accessToken);
+        return accessToken;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 // 响应拦截器
 request.interceptors.response.use(
   (response) => {
@@ -130,38 +151,24 @@ request.interceptors.response.use(
 
     const originalRequest = error.config as InternalAxiosRequestConfig;
 
-    // 处理 401 Token 过期。skipAuthRedirect 只跳过硬跳转；无 refresh 时保留原始 AxiosError，供公开页识别 33004。
+    // 处理 401 Token 过期。skipAuthRedirect 只跳过硬跳转；无 Cookie 时保留原始 AxiosError，供公开页识别 33004。
     if (error.response?.status === 401) {
       const skipRedirect = Boolean(originalRequest?.skipAuthRedirect);
-      if (skipRedirect && !getRefreshToken()) {
-        return Promise.reject(error);
-      }
 
       if (!isRefreshing) {
         isRefreshing = true;
 
         try {
-          const refreshToken = getRefreshToken();
-          if (!refreshToken) {
-            throw new Error(tx('无 refresh token'));
-          }
-
-          // 调用刷新 Token 接口（用 axios 直接调用，避免走拦截器循环）
-          const response = await axios.post(`${baseURL}/auth/refresh`, {
-            refresh_token: refreshToken,
-          });
-
-          const { access_token, refresh_token } = response.data.data;
-          setToken(access_token);
-          setRefreshToken(refresh_token);
+          // 用 HttpOnly Cookie 换新 access token（raw axios，避免走拦截器循环）
+          const accessToken = await refreshAccessToken();
 
           // 执行队列中的请求
           const queued = pendingRequests;
           pendingRequests = [];
-          queued.forEach((item) => item.resolve(access_token));
+          queued.forEach((item) => item.resolve(accessToken));
 
           // 重试当前请求
-          originalRequest.headers.Authorization = `Bearer ${access_token}`;
+          originalRequest.headers.Authorization = `Bearer ${accessToken}`;
           return request(originalRequest);
         } catch {
           // 刷新失败：公开接口不硬跳转，并回传原始 401 给页面（/?next=）
