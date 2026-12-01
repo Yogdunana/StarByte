@@ -118,7 +118,9 @@ func (e *Engine) dispatch(task model.Task, manual bool) {
 		logger.Warn("scheduler lock failed", zap.Error(err), zap.String("task", task.Code))
 		return
 	}
-	lk.StartWatchdog()
+	// 续租失败会取消业务 context，runLocked 据此中止并落库失败终态
+	runCtx, cancel := lk.WatchdogContext(context.Background())
+	defer cancel()
 	defer func() { _ = lk.Unlock(context.Background()) }()
-	e.runLocked(context.Background(), task, manual, lk)
+	e.runLocked(runCtx, task, manual, lk)
 }

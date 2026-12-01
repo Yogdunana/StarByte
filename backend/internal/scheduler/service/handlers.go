@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-// 超时与 panic 是两类不可重试失败，用哨兵错误让调用方区分并落不同终态。
+// 超时、panic、锁丢失是三类不可重试失败，用哨兵错误让调用方区分并落不同终态。
 var (
 	ErrRunTimeout = errors.New("任务执行超时")
 	ErrRunPanic   = errors.New("任务执行 panic")
+	ErrLockLost   = errors.New("分布式锁已丢失")
 )
 
 type JobHandler func(ctx context.Context, payload string, logf func(string)) error

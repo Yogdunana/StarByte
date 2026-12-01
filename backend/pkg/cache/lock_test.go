@@ -131,3 +131,61 @@ func TestLock_ReenterUnlocked(t *testing.T) {
 	require.NoError(t, lk.Unlock(context.Background()))
 	assert.ErrorIs(t, lk.Reenter(context.Background()), ErrLockNotHeld)
 }
+
+func TestLock_WatchdogContextCancelsOnLoss(t *testing.T) {
+	_, rdb := testRedis(t)
+	ctx := context.Background()
+	lk, err := Acquire(ctx, rdb, "wd-loss", "o1", 300*time.Millisecond)
+	require.NoError(t, err)
+	watchdogCtx, cancel := lk.WatchdogContext(ctx)
+	defer cancel()
+
+	// 模拟锁被删除/过期：续租脚本返回 0
+	require.NoError(t, rdb.Del(ctx, lockKey("wd-loss")).Err())
+
+	select {
+	case <-lk.Lost():
+	case <-time.After(3 * time.Second):
+		t.Fatal("续租失败后未标记锁丢失")
+	}
+	assert.ErrorIs(t, lk.Err(), ErrLockNotHeld)
+	select {
+	case <-watchdogCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("锁丢失后业务 context 未取消")
+	}
+}
+
+func TestLock_WatchdogContextKeepsLock(t *testing.T) {
+	_, rdb := testRedis(t)
+	lk, err := Acquire(context.Background(), rdb, "wd-ok", "o1", 300*time.Millisecond)
+	require.NoError(t, err)
+	ctx, cancel := lk.WatchdogContext(context.Background())
+	time.Sleep(500 * time.Millisecond)
+
+	select {
+	case <-lk.Lost():
+		t.Fatal("正常续租不应标记锁丢失")
+	default:
+	}
+	assert.NoError(t, ctx.Err())
+	cancel()
+	require.NoError(t, lk.Unlock(context.Background()))
+}
+
+func TestLock_WatchdogRedisErrorMarksLost(t *testing.T) {
+	_, rdb := testRedis(t)
+	lk, err := Acquire(context.Background(), rdb, "wd-err", "o1", 300*time.Millisecond)
+	require.NoError(t, err)
+	_, cancel := lk.WatchdogContext(context.Background())
+	defer cancel()
+	require.NoError(t, rdb.Close())
+
+	select {
+	case <-lk.Lost():
+	case <-time.After(3 * time.Second):
+		t.Fatal("Redis 故障后续租失败未标记锁丢失")
+	}
+	assert.Error(t, lk.Err())
+	assert.NotErrorIs(t, lk.Err(), ErrLockNotHeld)
+}
