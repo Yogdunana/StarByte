@@ -35,6 +35,43 @@ function isDesignerType(value: string): value is DesignerNodeType {
   return value in TO_BACKEND;
 }
 
+/** 后端节点类型无法映射到设计器节点：加载即失败，避免保存时改写原节点类型。 */
+export class UnknownNodeTypeError extends Error {
+  constructor(
+    readonly nodeType: string,
+    readonly nodeID: string,
+  ) {
+    super(
+      tx('未知的节点类型「{{value0}}」（节点 {{value1}}），已停止加载以避免保存时破坏流程', {
+        value0: nodeType,
+        value1: nodeID,
+      }),
+    );
+    this.name = 'UnknownNodeTypeError';
+  }
+}
+
+function toDesignerType(node: FlowNode | PublishGraphData['nodes'][number]): DesignerNodeType {
+  if (isDesignerType(node.type)) {
+    return node.type;
+  }
+  if (node.type === 'exclusive_gateway') {
+    return 'condition';
+  }
+  if (node.type === 'notification_task') {
+    return 'notify';
+  }
+  if (node.type === 'parallel_gateway') {
+    const kind = (node.data.config as ParallelConfig | undefined)?.kind;
+    return kind === 'join' ? 'merge' : 'parallel';
+  }
+  const mapped = FROM_BACKEND[node.type];
+  if (mapped) {
+    return mapped;
+  }
+  throw new UnknownNodeTypeError(String(node.type), node.id);
+}
+
 function mapPublishNode(node: FlowNode): PublishGraphData['nodes'][number] {
   const config =
     node.type === 'merge'
@@ -61,17 +98,7 @@ export function toPublishGraph(graph: FlowGraphData): PublishGraphData {
 }
 
 function mapLoadedNode(node: FlowNode | PublishGraphData['nodes'][number]): FlowNode {
-  let type: DesignerNodeType = isDesignerType(node.type) ? node.type : 'approval';
-  if (node.type === 'exclusive_gateway') {
-    type = 'condition';
-  } else if (node.type === 'notification_task') {
-    type = 'notify';
-  } else if (node.type === 'parallel_gateway') {
-    const kind = (node.data.config as ParallelConfig | undefined)?.kind;
-    type = kind === 'join' ? 'merge' : 'parallel';
-  } else if (FROM_BACKEND[node.type]) {
-    type = FROM_BACKEND[node.type];
-  }
+  const type = toDesignerType(node);
   const name = node.data.name || node.data.label || NODE_FALLBACK[type];
   return {
     ...node,

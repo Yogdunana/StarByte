@@ -24,6 +24,7 @@ import { CreateDefinitionModal, OpenDefinitionModal } from './DesignerModals';
 import { useUndoRedo } from './hooks/useUndoRedo';
 import { useDesignerHotkeys } from './hooks/useDesignerHotkeys';
 import { loadDefinitionGraph, persistDraft, persistPublish } from './hooks/useDesignerPersistence';
+import { UnknownNodeTypeError } from './utils/graphMapper';
 import { addNodeOfType, applyImportedGraph } from './hooks/useDesignerNodes';
 import { downloadGraphJson, parseImportedGraph } from './utils/graphIO';
 import {
@@ -75,7 +76,9 @@ const DesignerPageInner: React.FC = () => {
           }),
         );
       })
-      .catch(() => message.error(tx('加载流程失败')));
+      .catch((err: unknown) =>
+        message.error(err instanceof UnknownNodeTypeError ? err.message : tx('加载流程失败')),
+      );
   }, [id, dispatch, resetHistory]);
 
   useDesignerHotkeys(undo, redo);
