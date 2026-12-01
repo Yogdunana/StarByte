@@ -31,6 +31,8 @@ type Lock struct {
 	count   int
 	stopWD  chan struct{}
 	stopped bool
+	lost    chan struct{}
+	lostErr error
 }
 
 func lockKey(name string) string { return lockPrefix + name }
@@ -63,7 +65,7 @@ func Acquire(ctx context.Context, rdb *redis.Client, name, owner string, ttl tim
 	if n < 1 {
 		return nil, ErrLockBusy
 	}
-	return &Lock{rdb: rdb, key: key, owner: owner, token: encodeToken(owner, int(n)), ttl: ttl, count: 1}, nil
+	return &Lock{rdb: rdb, key: key, owner: owner, token: encodeToken(owner, int(n)), ttl: ttl, count: 1, lost: make(chan struct{})}, nil
 }
 
 func (l *Lock) Token() string { return l.token }
@@ -127,6 +129,42 @@ func (l *Lock) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// Lost 在续租失败（锁已过期或被他人持有）时关闭，调用方可据此中止业务。
+func (l *Lock) Lost() <-chan struct{} { return l.lost }
+
+// Err 返回锁丢失的原因；锁仍持有时为 nil。
+func (l *Lock) Err() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lostErr
+}
+
+// WatchdogContext 启动续租并在锁丢失时取消返回的 context，
+// 关键业务应使用该 context，避免在锁失效后继续执行临界区。
+func (l *Lock) WatchdogContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	l.StartWatchdog()
+	go func() {
+		select {
+		case <-l.lost:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func (l *Lock) markLost(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lostErr != nil {
+		return
+	}
+	l.lostErr = err
+	close(l.lost)
+	l.stopWatchdogLocked()
+}
+
 // StartWatchdog extends the lock until StopWatchdog or Unlock.
 func (l *Lock) StartWatchdog() {
 	l.mu.Lock()
@@ -147,7 +185,14 @@ func (l *Lock) StartWatchdog() {
 			case <-stop:
 				return
 			case <-t.C:
-				_ = l.Refresh(context.Background())
+				ctx, cancel := context.WithTimeout(context.Background(), interval)
+				err := l.Refresh(ctx)
+				cancel()
+				if err != nil {
+					// 续租失败即视为锁已丢失，停止续租并通知持有方中止业务
+					l.markLost(err)
+					return
+				}
 			}
 		}
 	}(l.stopWD)
