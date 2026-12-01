@@ -13,6 +13,8 @@ import (
 type RegistrationRepo interface {
 	Create(ctx context.Context, r *model.ActivityRegistration) error
 	Update(ctx context.Context, r *model.ActivityRegistration) error
+	// UpdateStatus 仅当记录当前状态为 from 时才改为 to，返回受影响行数，用于审批状态机的乐观并发控制。
+	UpdateStatus(ctx context.Context, id uuid.UUID, from, to int16, at time.Time) (int64, error)
 	MarkCheckedIn(ctx context.Context, id uuid.UUID, at time.Time, method int16, lat, lng *float64) (int64, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.ActivityRegistration, error)
 	GetByActivityAndUser(ctx context.Context, activityID, userID uuid.UUID) (*model.ActivityRegistration, error)
@@ -35,6 +37,13 @@ func (r *registrationRepo) Create(ctx context.Context, reg *model.ActivityRegist
 
 func (r *registrationRepo) Update(ctx context.Context, reg *model.ActivityRegistration) error {
 	return r.db.WithContext(ctx).Save(reg).Error
+}
+
+func (r *registrationRepo) UpdateStatus(ctx context.Context, id uuid.UUID, from, to int16, at time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.ActivityRegistration{}).
+		Where("id = ? AND status = ?", id, from).
+		Updates(map[string]interface{}{"status": to, "updated_at": at})
+	return res.RowsAffected, res.Error
 }
 
 func (r *registrationRepo) MarkCheckedIn(ctx context.Context, id uuid.UUID, at time.Time, method int16, lat, lng *float64) (int64, error) {
