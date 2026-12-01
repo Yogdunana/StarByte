@@ -222,6 +222,22 @@ func (s *activityService) ApproveRegistration(ctx context.Context, activityID, u
 	return out, err
 }
 
+// approvalTransitions 定义管理员审批允许的报名状态迁移；未列出的来源状态（已拒绝、已取消）为终态。
+var approvalTransitions = map[int16][]int16{
+	model.RegPending:  {model.RegApproved, model.RegRejected},
+	model.RegWaitlist: {model.RegApproved, model.RegRejected},
+	model.RegApproved: {model.RegRejected},
+}
+
+func canApprove(from, to int16) bool {
+	for _, s := range approvalTransitions[from] {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *activityService) approveInTx(ctx context.Context, activityID, userID uuid.UUID, approve bool) (*dto.RegistrationResponse, []*pendingNotify, error) {
 	a, err := s.activities.GetByIDForUpdate(ctx, activityID)
 	if err != nil {
@@ -239,24 +255,35 @@ func (s *activityService) approveInTx(ctx context.Context, activityID, userID uu
 		return nil, nil, response.NewError(response.CodeRegistrationNotFound, "报名记录不存在")
 	}
 
-	wasApproved := reg.Status == model.RegApproved
+	from := reg.Status
+	target := model.RegRejected
 	tpl := tplActivityRejected
+	if approve {
+		target = model.RegApproved
+		tpl = tplActivityApproved
+	}
+	if !canApprove(from, target) {
+		return nil, nil, response.NewError(response.CodeConflict, "报名状态已变更，请刷新后重试")
+	}
+
+	wasApproved := from == model.RegApproved
 	if approve {
 		approvedCount, err := s.regs.CountByActivityAndStatus(ctx, activityID, model.RegApproved)
 		if err != nil {
 			return nil, nil, fmt.Errorf("count approved: %w", err)
 		}
-		if a.MaxParticipants > 0 && approvedCount >= int64(a.MaxParticipants) && reg.Status != model.RegApproved {
+		if a.MaxParticipants > 0 && approvedCount >= int64(a.MaxParticipants) {
 			return nil, nil, response.NewError(response.CodeActivityFull, "名额已满")
 		}
-		reg.Status = model.RegApproved
-		tpl = tplActivityApproved
-	} else {
-		reg.Status = model.RegRejected
 	}
+	reg.Status = target
 	reg.UpdatedAt = s.clock()
-	if err := s.regs.Update(ctx, reg); err != nil {
+	affected, err := s.regs.UpdateStatus(ctx, reg.ID, from, target, reg.UpdatedAt)
+	if err != nil {
 		return nil, nil, fmt.Errorf("approve registration: %w", err)
+	}
+	if affected == 0 {
+		return nil, nil, response.NewError(response.CodeConflict, "报名状态已变更，请刷新后重试")
 	}
 	notes := []*pendingNotify{{users: []uuid.UUID{userID}, template: tpl, activity: a}}
 	if !approve && wasApproved {

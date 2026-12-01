@@ -137,6 +137,19 @@ func (m *memRegs) Update(_ context.Context, r *model.ActivityRegistration) error
 	return nil
 }
 
+func (m *memRegs) UpdateStatus(_ context.Context, id uuid.UUID, from, to int16, at time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row, ok := m.items[id]
+	if !ok || row.Status != from {
+		return 0, nil
+	}
+	row.Status = to
+	row.UpdatedAt = at
+	m.updateCount++
+	return 1, nil
+}
+
 func (m *memRegs) MarkCheckedIn(_ context.Context, id uuid.UUID, at time.Time, method int16, lat, lng *float64) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

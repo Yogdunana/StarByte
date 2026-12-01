@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/Yogdunana/StarByte/backend/internal/activity/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/activity/model"
+	"github.com/Yogdunana/StarByte/backend/internal/activity/repo"
 	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/google/uuid"
 )
@@ -288,13 +291,16 @@ func TestApproveRegistration(t *testing.T) {
 	svc, _, _, _, _ := newTestSvc()
 	resp := mustActivity(t, svc, uuid.New(), 10)
 	activityID, _ := uuid.Parse(resp.ID)
-	user := uuid.New()
+	rejected := uuid.New()
+	pending := uuid.New()
 
-	if _, err := svc.Register(context.Background(), activityID, user); err != nil {
-		t.Fatal(err)
+	for _, u := range []uuid.UUID{rejected, pending} {
+		if _, err := svc.Register(context.Background(), activityID, u); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	regRej, err := svc.ApproveRegistration(context.Background(), activityID, user, false, "不合适")
+	regRej, err := svc.ApproveRegistration(context.Background(), activityID, rejected, false, "不合适")
 	if err != nil {
 		t.Fatalf("reject: %v", err)
 	}
@@ -302,12 +308,173 @@ func TestApproveRegistration(t *testing.T) {
 		t.Errorf("status = %d, want rejected", regRej.Status)
 	}
 
-	regApp, err := svc.ApproveRegistration(context.Background(), activityID, user, true, "")
+	// 报名自动通过，这里手工置为待审批以覆盖「待审批 → 通过」分支。
+	regPending, err := svc.regs.GetByActivityAndUser(context.Background(), activityID, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regPending.Status = model.RegPending
+	if err := svc.regs.Update(context.Background(), regPending); err != nil {
+		t.Fatal(err)
+	}
+
+	regApp, err := svc.ApproveRegistration(context.Background(), activityID, pending, true, "")
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if regApp.Status != int16(model.RegApproved) {
 		t.Errorf("status = %d, want approved", regApp.Status)
+	}
+}
+
+func TestApproveTransitionTable(t *testing.T) {
+	cases := []struct {
+		from, to int16
+		want     bool
+	}{
+		{model.RegPending, model.RegApproved, true},
+		{model.RegPending, model.RegRejected, true},
+		{model.RegWaitlist, model.RegApproved, true},
+		{model.RegWaitlist, model.RegRejected, true},
+		{model.RegApproved, model.RegRejected, true},
+		{model.RegApproved, model.RegApproved, false},
+		{model.RegRejected, model.RegApproved, false},
+		{model.RegRejected, model.RegRejected, false},
+		{model.RegCancelled, model.RegApproved, false},
+		{model.RegCancelled, model.RegRejected, false},
+	}
+	for _, c := range cases {
+		if got := canApprove(c.from, c.to); got != c.want {
+			t.Errorf("canApprove(%d, %d) = %v, want %v", c.from, c.to, got, c.want)
+		}
+	}
+}
+
+func TestApproveRegistration_RejectedCannotApprove(t *testing.T) {
+	svc, _, _, _, nn := newTestSvc()
+	resp := mustActivity(t, svc, uuid.New(), 10)
+	activityID, _ := uuid.Parse(resp.ID)
+	user := uuid.New()
+
+	if _, err := svc.Register(context.Background(), activityID, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRegistration(context.Background(), activityID, user, false, "不合适"); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+	sent := len(nn.sent)
+
+	_, err := svc.ApproveRegistration(context.Background(), activityID, user, true, "")
+	assertConflict(t, err)
+	if len(nn.sent) != sent {
+		t.Errorf("conflict approval must not notify, sent %d -> %d", sent, len(nn.sent))
+	}
+	reg, err := svc.regs.GetByActivityAndUser(context.Background(), activityID, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg == nil || reg.Status != model.RegRejected {
+		t.Errorf("status = %v, want rejected", reg)
+	}
+}
+
+func TestApproveRegistration_CancelledCannotApprove(t *testing.T) {
+	svc, _, _, _, _ := newTestSvc()
+	resp := mustActivity(t, svc, uuid.New(), 10)
+	activityID, _ := uuid.Parse(resp.ID)
+	user := uuid.New()
+
+	if _, err := svc.Register(context.Background(), activityID, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CancelRegistration(context.Background(), activityID, user); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := svc.ApproveRegistration(context.Background(), activityID, user, true, "")
+	assertConflict(t, err)
+	reg, err := svc.regs.GetByActivityAndUser(context.Background(), activityID, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg == nil || reg.Status != model.RegCancelled {
+		t.Errorf("status = %v, want cancelled", reg)
+	}
+}
+
+func TestApproveRegistration_DuplicateApproveConflict(t *testing.T) {
+	svc, _, _, _, nn := newTestSvc()
+	resp := mustActivity(t, svc, uuid.New(), 10)
+	activityID, _ := uuid.Parse(resp.ID)
+	user := uuid.New()
+
+	if _, err := svc.Register(context.Background(), activityID, user); err != nil {
+		t.Fatal(err)
+	}
+	sent := len(nn.sent)
+
+	_, err := svc.ApproveRegistration(context.Background(), activityID, user, true, "")
+	assertConflict(t, err)
+	if len(nn.sent) != sent {
+		t.Errorf("duplicate approval must not notify, sent %d -> %d", sent, len(nn.sent))
+	}
+}
+
+// staleReadRegs 模拟「读取后目标行被并发修改」：ForUpdate 返回伪造的旧状态。
+type staleReadRegs struct {
+	repo.RegistrationRepo
+	staleStatus int16
+}
+
+func (s *staleReadRegs) GetByActivityAndUserForUpdate(ctx context.Context, activityID, userID uuid.UUID) (*model.ActivityRegistration, error) {
+	reg, err := s.RegistrationRepo.GetByActivityAndUserForUpdate(ctx, activityID, userID)
+	if err != nil || reg == nil {
+		return reg, err
+	}
+	reg.Status = s.staleStatus
+	return reg, nil
+}
+
+func TestApproveRegistration_ConcurrentStatusChange(t *testing.T) {
+	svc, _, _, _, _ := newTestSvc()
+	resp := mustActivity(t, svc, uuid.New(), 10)
+	activityID, _ := uuid.Parse(resp.ID)
+	user := uuid.New()
+
+	if _, err := svc.Register(context.Background(), activityID, user); err != nil {
+		t.Fatal(err)
+	}
+
+	// 读到待审批，但落库前该行已被并发改成已通过：条件更新影响 0 行，必须返回 409。
+	stored := svc.regs
+	svc.regs = &staleReadRegs{RegistrationRepo: stored, staleStatus: model.RegPending}
+
+	_, err := svc.ApproveRegistration(context.Background(), activityID, user, true, "")
+	assertConflict(t, err)
+
+	reg, err := stored.GetByActivityAndUser(context.Background(), activityID, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg == nil || reg.Status != model.RegApproved {
+		t.Errorf("status = %v, want approved (unchanged)", reg)
+	}
+}
+
+func assertConflict(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected 409 conflict, got nil error")
+	}
+	var appErr *response.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %T (%v), want *response.AppError", err, err)
+	}
+	if appErr.Code != response.CodeConflict {
+		t.Errorf("code = %d, want %d", appErr.Code, response.CodeConflict)
+	}
+	if appErr.HTTPStatus != http.StatusConflict {
+		t.Errorf("http status = %d, want %d", appErr.HTTPStatus, http.StatusConflict)
 	}
 }
 
