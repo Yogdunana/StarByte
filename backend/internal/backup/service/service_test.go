@@ -30,7 +30,7 @@ func newTestSvc() (*backupService, *memRepo, *memStore, *fakeEngine, *recAlerter
 		store:  store,
 		engine: eng,
 		live:   config.DatabaseConfig{Host: "postgres", Port: 5432, User: "starbyte", DBName: "starbyte"},
-		cfg:    withBackupDefaults(config.BackupConfig{Prefix: "backups", TimeoutSec: 30, Bucket: "starbyte"}),
+		cfg:    withBackupDefaults(config.BackupConfig{Prefix: "backups", TimeoutSec: 30, Bucket: "starbyte", EncryptionKey: "unit-test-backup-key"}),
 		alert:  alert,
 		now:    testNow,
 		run:    func(fn func(context.Context)) { fn(context.Background()) },
@@ -440,7 +440,7 @@ func TestStorageStats(t *testing.T) {
 	assert.Greater(t, st.SizeBytes, int64(0))
 	assert.Equal(t, "backups", st.Prefix)
 	assert.Equal(t, "gzip", st.Compression)
-	assert.False(t, st.EncryptionEnabled)
+	assert.True(t, st.EncryptionEnabled)
 	assert.False(t, st.IncrementalEnabled)
 	assert.False(t, st.PITREnabled)
 }
@@ -493,7 +493,7 @@ func TestPreview_ReadyOnIntactDump(t *testing.T) {
 	assert.True(t, prev.TOCValid)
 	assert.True(t, prev.Ready)
 	assert.Equal(t, "gzip", prev.Compression)
-	assert.False(t, prev.Encrypted)
+	assert.True(t, prev.Encrypted)
 }
 
 func TestPreview_ChecksumMismatchNotReady(t *testing.T) {
@@ -556,4 +556,42 @@ func TestGetMissing(t *testing.T) {
 	_, err := svc.Get(context.Background(), uuid.New())
 	require.Error(t, err)
 	assert.Equal(t, response.CodeBackupNotFound, err.(*response.AppError).Code)
+}
+
+func TestCreateBackup_RequiresEncryptionKey(t *testing.T) {
+	svc, rows, store, _, _ := newTestSvc()
+	svc.cfg.EncryptionKey = ""
+
+	_, err := svc.Create(context.Background(), uuid.New(), nil)
+
+	require.Error(t, err)
+	var appErr *response.AppError
+	require.True(t, errors.As(err, &appErr))
+	assert.Equal(t, response.CodeBackupNotReady, appErr.Code)
+	assert.Contains(t, appErr.Message, "STARBYTE_BACKUP_ENCRYPTION_KEY")
+	assert.Empty(t, rows.records, "无密钥时不得创建备份任务")
+	assert.Empty(t, store.data)
+}
+
+func TestExecuteDump_RejectsPlaintextWhenKeyMissing(t *testing.T) {
+	svc, rows, store, _, alert := newTestSvc()
+	id := uuid.New()
+	require.NoError(t, rows.CreateRecord(context.Background(), &model.Record{
+		ID:            id,
+		TriggerSource: model.TriggerManual,
+		Status:        model.StatusPending,
+		CreatedAt:     svc.now(),
+		UpdatedAt:     svc.now(),
+	}))
+	svc.cfg.EncryptionKey = ""
+
+	svc.executeDump(context.Background(), id)
+
+	rec, err := rows.GetRecord(context.Background(), id)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	assert.Equal(t, model.StatusFailed, rec.Status)
+	assert.Contains(t, rec.ErrorMessage, "STARBYTE_BACKUP_ENCRYPTION_KEY")
+	assert.Empty(t, store.data, "无密钥时不得向对象存储写入任何产物")
+	assert.Equal(t, 1, alert.n)
 }

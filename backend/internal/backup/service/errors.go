@@ -42,6 +42,12 @@ func errNotReady(msg string) error {
 	return response.NewError(response.CodeBackupNotReady, msg)
 }
 
+// errEncryptionRequired 备份加密未启用时拒绝执行，避免 pg_dump 明文落对象存储。
+func errEncryptionRequired() error {
+	return response.NewError(response.CodeBackupNotReady,
+		"备份加密未启用：请配置 STARBYTE_BACKUP_ENCRYPTION_KEY 后重试")
+}
+
 func errChecksum() error {
 	return response.NewError(response.CodeBackupChecksum, "备份校验和不匹配，已中止恢复")
 }

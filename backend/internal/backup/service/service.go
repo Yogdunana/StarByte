@@ -63,6 +63,10 @@ func New(rows repo.Repository, objectStore storage.ObjectStorage, db config.Data
 		alert = noopAlerter{}
 	}
 	cfg = withBackupDefaults(cfg)
+	// 启动自检：未配置加密密钥时明确告警，备份任务会被拒绝执行（fail-closed）。
+	if len(parseEncryptionKey(cfg.EncryptionKey)) == 0 {
+		logger.Warn("backup encryption disabled: STARBYTE_BACKUP_ENCRYPTION_KEY is not set, backup jobs will be rejected")
+	}
 	return &backupService{
 		rows:   rows,
 		store:  newArtifactStore(objectStore, cfg.LocalPath),
@@ -168,6 +172,10 @@ func (s *backupService) Create(ctx context.Context, userID uuid.UUID, _ *dto.Cre
 }
 
 func (s *backupService) startBackup(ctx context.Context, userID uuid.UUID, trigger string) (*dto.Record, error) {
+	// 无密钥时不创建任务：明文备份一旦落到对象存储就可能整库泄露。
+	if len(parseEncryptionKey(s.cfg.EncryptionKey)) == 0 {
+		return nil, errEncryptionRequired()
+	}
 	done, err := s.beginJob(ctx)
 	if err != nil {
 		return nil, err
@@ -202,6 +210,12 @@ func (s *backupService) executeDump(ctx context.Context, id uuid.UUID) {
 		s.failByID(ctx, id, model.StatusFailed, "读取备份记录失败")
 		return
 	}
+	// fail-closed：运行期密钥被移除（配置热更新/误删）时也不得明文落盘。
+	encKey := parseEncryptionKey(s.cfg.EncryptionKey)
+	if len(encKey) == 0 {
+		s.fail(ctx, rec, errEncryptionRequired().Error())
+		return
+	}
 	now := s.now()
 	if err := applyTransition(rec, model.StatusRunning, now, ""); err != nil {
 		s.fail(ctx, rec, "无法开始备份: "+err.Error())
@@ -212,11 +226,7 @@ func (s *backupService) executeDump(ctx context.Context, id uuid.UUID) {
 		return
 	}
 
-	encKey := parseEncryptionKey(s.cfg.EncryptionKey)
-	filename := fmt.Sprintf("starbyte-%s-%s.dump.gz", now.UTC().Format("20060102-150405"), rec.ID.String()[:8])
-	if len(encKey) > 0 {
-		filename += ".enc"
-	}
+	filename := fmt.Sprintf("starbyte-%s-%s.dump.gz.enc", now.UTC().Format("20060102-150405"), rec.ID.String()[:8])
 	key := objectKey(s.cfg.Prefix, rec.ID.String(), filename)
 	plain, err := os.CreateTemp("", "starbyte-backup-*.dump.gz")
 	if err != nil {
@@ -256,15 +266,9 @@ func (s *backupService) executeDump(ctx context.Context, id uuid.UUID) {
 	}()
 	hash := sha256.New()
 	dest := io.MultiWriter(out, hash)
-	encrypted := false
-	if len(encKey) > 0 {
-		if err := encryptStream(dest, plain, encKey); err != nil {
-			s.fail(ctx, rec, "加密失败: "+err.Error())
-			return
-		}
-		encrypted = true
-	} else if _, err := io.Copy(dest, plain); err != nil {
-		s.fail(ctx, rec, "写入备份失败: "+err.Error())
+	encrypted := true
+	if err := encryptStream(dest, plain, encKey); err != nil {
+		s.fail(ctx, rec, "加密失败: "+err.Error())
 		return
 	}
 	info, err := out.Stat()

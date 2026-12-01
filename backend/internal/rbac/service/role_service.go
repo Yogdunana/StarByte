@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/Yogdunana/StarByte/backend/internal/rbac"
 	"github.com/Yogdunana/StarByte/backend/internal/rbac/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/rbac/model"
 	"github.com/Yogdunana/StarByte/backend/internal/rbac/repo"
+	"github.com/Yogdunana/StarByte/backend/pkg/response"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -27,7 +29,9 @@ type RoleService interface {
 	// Delete 删除角色，系统内置角色和已关联用户的角色不可删除
 	Delete(ctx context.Context, id uuid.UUID) error
 	// AssignPermissions 为角色分配权限（全量替换），super_admin 的权限集合不可修改
-	AssignPermissions(ctx context.Context, id uuid.UUID, req *dto.AssignPermissionsRequest) error
+	// operatorID 为发起操作的用户：非 super_admin 只能授予自己已拥有的权限，
+	// 不得授予敏感权限，也不得修改自己所属角色（防止自我提权）
+	AssignPermissions(ctx context.Context, operatorID, id uuid.UUID, req *dto.AssignPermissionsRequest) error
 	// GetRoleUsers 分页查询角色下的用户列表，支持数据权限过滤
 	GetRoleUsers(ctx context.Context, id uuid.UUID, page, pageSize int, dataScope *model.DataScopeCondition) ([]dto.RoleUserResponse, int64, error)
 }
@@ -285,7 +289,7 @@ func (s *roleService) Delete(ctx context.Context, id uuid.UUID) error {
 //
 // 注意：角色存在性校验放在事务内（加行锁时一并判断），省去一次事务外的独立查询。
 // 权限存在性校验仍放在事务外，避免持有行锁期间执行 N 次单条查询导致锁等待时间过长。
-func (s *roleService) AssignPermissions(ctx context.Context, id uuid.UUID, req *dto.AssignPermissionsRequest) error {
+func (s *roleService) AssignPermissions(ctx context.Context, operatorID, id uuid.UUID, req *dto.AssignPermissionsRequest) error {
 	// 解析权限 ID 列表
 	permIDs := make([]uuid.UUID, 0, len(req.PermissionIDs))
 	for _, pidStr := range req.PermissionIDs {
@@ -298,14 +302,22 @@ func (s *roleService) AssignPermissions(ctx context.Context, id uuid.UUID, req *
 
 	// 批量校验权限是否存在（在事务外执行，减少锁持有时间）
 	// 注意：仅做存在性预校验，状态校验放在事务内（加锁后重新查询），避免 TOCTOU 竞态
+	var perms []model.Permission
 	if len(permIDs) > 0 {
-		perms, err := s.permissionRepo.GetByIDs(ctx, nil, permIDs)
+		var err error
+		perms, err = s.permissionRepo.GetByIDs(ctx, nil, permIDs)
 		if err != nil {
 			return fmt.Errorf("get permissions by ids: %w", err)
 		}
 		if len(perms) != len(permIDs) {
 			return rbac.NewPermissionNotFoundError()
 		}
+	}
+
+	// 授权上限：非超级管理员只能授予自己已拥有的权限，且不得修改自己所属角色。
+	// 先于事务判定，越权请求不会被写库后再回滚。
+	if err := s.enforceGrantCap(ctx, operatorID, id, perms); err != nil {
+		return err
 	}
 
 	// 事务执行权限分配
@@ -357,6 +369,62 @@ func (s *roleService) AssignPermissions(ctx context.Context, id uuid.UUID, req *
 	}
 
 	return nil
+}
+
+// sensitivePermissionPrefixes 是仅超级管理员可授予的敏感权限前缀。
+// 即使普通管理员自身持有这些权限，也不允许转授，避免权限扩散。
+var sensitivePermissionPrefixes = []string{"user:", "role:", "system:"}
+
+// enforceGrantCap 校验操作者的授权上限（防止自我提权）。
+// 非超级管理员只能授予自己已拥有的权限，且不得修改自己所属角色的权限；
+// 操作者身份缺失或权限查询失败时按 fail-closed 拒绝。
+func (s *roleService) enforceGrantCap(ctx context.Context, operatorID, roleID uuid.UUID, perms []model.Permission) error {
+	if operatorID == uuid.Nil {
+		return response.NewForbiddenError("无法识别操作者身份")
+	}
+
+	ownedCodes, isSuper, err := s.cacheService.GetUserPermissionsAndSuperAdmin(ctx, operatorID)
+	if err != nil {
+		return fmt.Errorf("get operator permissions: %w", err)
+	}
+	if isSuper {
+		return nil
+	}
+
+	owned := make(map[string]struct{}, len(ownedCodes))
+	for _, code := range ownedCodes {
+		owned[code] = struct{}{}
+	}
+	for _, perm := range perms {
+		if _, ok := owned[perm.Code]; !ok {
+			return response.NewForbiddenError("不能授予自己未拥有的权限: " + perm.Code)
+		}
+		if isSensitivePermission(perm.Code) {
+			return response.NewForbiddenError("敏感权限仅超级管理员可授予: " + perm.Code)
+		}
+	}
+
+	roleIDs, err := s.roleRepo.GetRoleIDsByUserID(ctx, operatorID)
+	if err != nil {
+		return fmt.Errorf("get operator roles: %w", err)
+	}
+	for _, rid := range roleIDs {
+		if rid == roleID {
+			return response.NewForbiddenError("不能修改自己所属角色的权限")
+		}
+	}
+
+	return nil
+}
+
+// isSensitivePermission 判断权限码是否属于敏感权限（仅超级管理员可授予）。
+func isSensitivePermission(code string) bool {
+	for _, prefix := range sensitivePermissionPrefixes {
+		if strings.HasPrefix(code, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetRoleUsers 分页查询角色下用户列表
