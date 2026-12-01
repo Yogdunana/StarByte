@@ -160,3 +160,41 @@ func TestEngineRedisLock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.RunSuccess, got.LastStatus)
 }
+
+func TestEngine_LockLossCancelsRunningTask(t *testing.T) {
+	RegisterHandler("test_lock_loss_block", "锁丢失测试", func(ctx context.Context, _ string, _ func(string)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	mem := newMemRepo()
+	eng := NewEngine(mem, rdb, nil)
+	eng.sleeper = func(time.Duration) {}
+	now := time.Now()
+	task := &model.Task{
+		ID: uuid.New(), Name: "lock-loss", Code: "lock-loss", HandlerKey: "test_lock_loss_block",
+		Status: model.StatusActive, TimeoutSec: 5, MaxRetries: 0, NextRunAt: &now,
+	}
+	require.NoError(t, mem.CreateTask(context.Background(), task))
+
+	// 模拟锁被删除：watchdog 下一次续租失败后应取消业务 context
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		mr.Del("lock:" + lockName(task.ID.String(), task.ShardKey))
+	}()
+
+	start := time.Now()
+	eng.dispatch(*task, true)
+	assert.Less(t, time.Since(start), 8*time.Second, "锁丢失后任务应尽快中止")
+
+	got, err := mem.GetTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, model.RunDead, got.LastStatus)
+	runs, _, err := mem.ListRuns(context.Background(), task.ID, 0, 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, runs)
+	assert.Equal(t, model.RunDead, runs[0].Status)
+	assert.Contains(t, runs[0].Output, "scheduler lock lost")
+}
