@@ -5,8 +5,51 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Yogdunana/StarByte/backend/pkg/config"
+	"github.com/Yogdunana/StarByte/backend/pkg/middleware/auth"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestExtractWSTokenSubprotocol(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	extract := func(target string, setHeader func(http.Header)) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		if setHeader != nil {
+			setHeader(c.Request.Header)
+		}
+		return extractWSToken(c)
+	}
+
+	assert.Equal(t, "abc.def", extract("/ws/notifications", func(h http.Header) {
+		h.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", abc.def")
+	}))
+	assert.Equal(t, "", extract("/ws/notifications", func(h http.Header) {
+		h.Set("Sec-WebSocket-Protocol", "other.v1, abc.def")
+	}))
+	assert.Equal(t, "", extract("/ws/notifications?token=abc.def", nil))
+	assert.Equal(t, "abc.def", extract("/ws/notifications", func(h http.Header) {
+		h.Set("Authorization", "Bearer abc.def")
+	}))
+}
+
+func TestNotificationWSRejectsQueryToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.JWTConfig{Secret: "notification-ws-test-secret", Issuer: "starbyte", AccessTokenExp: 3600}
+	token, _, err := auth.GenerateAccessToken(uuid.NewString(), "u", nil, nil, cfg)
+	require.NoError(t, err)
+
+	h := NewWSHandler(nil, cfg, nil)
+	r := gin.New()
+	RegisterWSRoute(r, h)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/notifications?token="+token, nil))
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+}
 
 func TestCheckWSOrigin(t *testing.T) {
 	prodAllowed := map[string]bool{

@@ -8,13 +8,14 @@ import {
 } from '@/store/slices/notificationSlice';
 import { selectIsAuthenticated } from '@/store/slices/authSlice';
 import { getToken } from '@/utils/storage';
+import { buildWSProtocols } from '@/utils/ws';
 import type { AppDispatch } from '@/store';
 
-function buildWSUrl(token: string): string {
+function buildWSUrl(): string {
   const base = import.meta.env.VITE_WS_URL || '/ws';
   const path = `${base}/notifications`;
   const origin = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
-  return `${/^wss?:\/\//.test(path) ? path : origin + path}?token=${encodeURIComponent(token)}`;
+  return /^wss?:\/\//.test(path) ? path : origin + path;
 }
 
 /** WebSocket signals refresh persisted messages; polling also delivers durable
@@ -40,7 +41,7 @@ export function useNotificationWebSocket(enabled = true): void {
     const connect = () => {
       const token = getToken();
       if (disposed || !token) return;
-      const current = new WebSocket(buildWSUrl(token));
+      const current = new WebSocket(buildWSUrl(), buildWSProtocols(token));
       socket = current;
       current.onopen = () => {
         if (disposed) {

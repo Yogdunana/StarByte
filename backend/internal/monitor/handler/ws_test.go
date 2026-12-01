@@ -54,7 +54,9 @@ func TestMonitorWSAuthFailures(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/monitor?token=bad", nil))
+	badReq := httptest.NewRequest(http.MethodGet, "/ws/monitor", nil)
+	badReq.Header.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", bad")
+	r.ServeHTTP(w, badReq)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 	denied := NewWSHandler(&stubSvc{}, testJWT(), stubCache{perms: []string{"leave:read"}}, nil)
@@ -63,11 +65,53 @@ func TestMonitorWSAuthFailures(t *testing.T) {
 	rd := gin.New()
 	RegisterWSRoute(rd, denied)
 	w = httptest.NewRecorder()
-	rd.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/monitor?token="+token, nil))
+	deniedReq := httptest.NewRequest(http.MethodGet, "/ws/monitor", nil)
+	deniedReq.Header.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", "+token)
+	rd.ServeHTTP(w, deniedReq)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	var env response.Response
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
 	assert.Equal(t, response.CodeMonitorWSForbidden, env.Code)
+}
+
+func TestMonitorWSRejectsQueryToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	token, _, err := auth.GenerateAccessToken(uuid.NewString(), "u", nil, nil, testJWT())
+	require.NoError(t, err)
+
+	h := NewWSHandler(&stubSvc{}, testJWT(), stubCache{perms: []string{"monitor:read"}}, nil)
+	r := gin.New()
+	RegisterWSRoute(r, h)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/monitor?token="+token, nil))
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	var env response.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	assert.Equal(t, response.CodeMonitorWSAuthFail, env.Code)
+}
+
+func TestExtractWSTokenSubprotocol(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	extract := func(target string, setHeader func(http.Header)) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		if setHeader != nil {
+			setHeader(c.Request.Header)
+		}
+		return extractWSToken(c)
+	}
+
+	assert.Equal(t, "abc.def", extract("/ws/monitor", func(h http.Header) {
+		h.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", abc.def")
+	}))
+	assert.Equal(t, "", extract("/ws/monitor", func(h http.Header) {
+		h.Set("Sec-WebSocket-Protocol", "abc.def")
+	}))
+	assert.Equal(t, "", extract("/ws/monitor", func(h http.Header) {
+		h.Set("Sec-WebSocket-Protocol", "other.v1, abc.def")
+	}))
+	assert.Equal(t, "", extract("/ws/monitor?token=abc.def", nil))
 }
 
 func TestMonitorWSRejectsRefreshAndBlacklistedTokens(t *testing.T) {
@@ -92,7 +136,9 @@ func TestMonitorWSRejectsRefreshAndBlacklistedTokens(t *testing.T) {
 	r := gin.New()
 	RegisterWSRoute(r, h)
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/monitor?token="+refresh, nil))
+	refreshReq := httptest.NewRequest(http.MethodGet, "/ws/monitor", nil)
+	refreshReq.Header.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", "+refresh)
+	r.ServeHTTP(w, refreshReq)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
 	access, _, err := auth.GenerateAccessToken(uid, "u", nil, nil, cfg)
@@ -109,7 +155,9 @@ func TestMonitorWSRejectsRefreshAndBlacklistedTokens(t *testing.T) {
 	rb := gin.New()
 	RegisterWSRoute(rb, blocked)
 	w = httptest.NewRecorder()
-	rb.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ws/monitor?token="+access, nil))
+	blockedReq := httptest.NewRequest(http.MethodGet, "/ws/monitor", nil)
+	blockedReq.Header.Set("Sec-WebSocket-Protocol", wsTokenSubprotocol+", "+access)
+	rb.ServeHTTP(w, blockedReq)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	var env response.Response
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
@@ -133,10 +181,12 @@ func TestMonitorWSPushAndPing(t *testing.T) {
 	srv := httptest.NewServer(engine)
 	t.Cleanup(srv.Close)
 
-	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/monitor?token=" + token
-	conn, resp, err := websocket.DefaultDialer.Dial(u, nil)
+	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/monitor"
+	dialer := websocket.Dialer{Subprotocols: []string{wsTokenSubprotocol, token}}
+	conn, resp, err := dialer.Dial(u, nil)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	assert.Equal(t, wsTokenSubprotocol, conn.Subprotocol())
 	t.Cleanup(func() { _ = conn.Close() })
 
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))

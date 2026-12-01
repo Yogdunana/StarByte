@@ -28,6 +28,7 @@ import {
   type SnapshotKey,
 } from './load';
 import { buildMonitorWSUrl, parseMonitorWSFrame } from './ws';
+import { buildWSProtocols } from '@/utils/ws';
 import './monitor.css';
 
 const POLL_MS = 8000;
@@ -157,7 +158,7 @@ const MonitorPage: React.FC = () => {
     const connect = () => {
       const currentToken = getToken();
       if (disposed || !currentToken) return;
-      const current = new WebSocket(buildMonitorWSUrl(currentToken));
+      const current = new WebSocket(buildMonitorWSUrl(), buildWSProtocols(currentToken));
       socket = current;
       current.onopen = () => {
         if (disposed) { current.close(); return; }

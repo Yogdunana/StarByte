@@ -25,6 +25,9 @@ import (
 const (
 	heartbeatInterval = 30 * time.Second
 	writeTimeout      = 10 * time.Second
+	// wsTokenSubprotocol is echoed back during the handshake; the access token
+	// follows it as the second requested subprotocol value.
+	wsTokenSubprotocol = "starbyte.v1"
 )
 
 // WSMessage WebSocket 消息协议
@@ -73,6 +76,7 @@ func NewWSHandler(hub service.HubManager, jwtConfig *config.JWTConfig, allowedOr
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
+			Subprotocols:    []string{wsTokenSubprotocol},
 			CheckOrigin: func(r *http.Request) bool {
 				return checkWSOrigin(r, originSet)
 			},
@@ -114,16 +118,25 @@ func stripHostPort(host string) string {
 	return host
 }
 
+// extractWSToken reads the access token from the handshake. Browsers cannot set
+// Authorization on a WebSocket, so the token rides in Sec-WebSocket-Protocol;
+// native clients may still use Authorization. ?token= is rejected on purpose:
+// URL query leaks into proxy access logs and Referer.
+func extractWSToken(c *gin.Context) string {
+	if protocols := websocket.Subprotocols(c.Request); len(protocols) == 2 && protocols[0] == wsTokenSubprotocol {
+		return protocols[1]
+	}
+	authHeader := c.GetHeader("Authorization")
+	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
+		return authHeader[7:]
+	}
+	return ""
+}
+
 // HandleConnection GET /ws/notifications
 func (h *WSHandler) HandleConnection(c *gin.Context) {
-	// 1. 认证：优先 query param，其次 Authorization header
-	token := c.Query("token")
-	if token == "" {
-		authHeader := c.GetHeader("Authorization")
-		if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
-			token = authHeader[7:]
-		}
-	}
+	// 1. 认证：优先握手子协议，其次 Authorization header
+	token := extractWSToken(c)
 
 	if token == "" {
 		c.JSON(http.StatusUnauthorized, response.Response{

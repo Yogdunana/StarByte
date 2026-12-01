@@ -28,6 +28,9 @@ const (
 	monitorWriteTimeout = 10 * time.Second
 	monitorReadIdle     = 60 * time.Second
 	defaultPushInterval = 5 * time.Second
+	// wsTokenSubprotocol is echoed back during the handshake; the access token
+	// follows it as the second requested subprotocol value.
+	wsTokenSubprotocol = "starbyte.v1"
 )
 
 // WSMessage is a client frame on /ws/monitor.
@@ -64,6 +67,7 @@ func NewWSHandler(svc service.Service, jwt *config.JWTConfig, cache rbacService.
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
+			Subprotocols:    []string{wsTokenSubprotocol},
 			CheckOrigin: func(r *http.Request) bool {
 				return checkMonitorWSOrigin(r, originSet)
 			},
@@ -117,9 +121,13 @@ func stripHostPort(host string) string {
 	return host
 }
 
+// extractWSToken reads the access token from the handshake. Browsers cannot set
+// Authorization on a WebSocket, so the token rides in Sec-WebSocket-Protocol;
+// native clients may still use Authorization. ?token= is rejected on purpose:
+// URL query leaks into proxy access logs and Referer.
 func extractWSToken(c *gin.Context) string {
-	if token := c.Query("token"); token != "" {
-		return token
+	if protocols := websocket.Subprotocols(c.Request); len(protocols) == 2 && protocols[0] == wsTokenSubprotocol {
+		return protocols[1]
 	}
 	authHeader := c.GetHeader("Authorization")
 	if len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "Bearer ") {

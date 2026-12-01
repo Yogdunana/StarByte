@@ -1,12 +1,10 @@
 export function buildMonitorWSUrl(
-  token: string,
   loc: Pick<Location, 'protocol' | 'host'> = window.location,
   wsBase = import.meta.env.VITE_WS_URL || '/ws',
 ): string {
   const path = `${wsBase}/monitor`;
   const origin = `${loc.protocol === 'https:' ? 'wss:' : 'ws:'}//${loc.host}`;
-  const url = /^wss?:\/\//.test(path) ? path : origin + path;
-  return `${url}?token=${encodeURIComponent(token)}`;
+  return /^wss?:\/\//.test(path) ? path : origin + path;
 }
 
 export interface MonitorWSFrame {

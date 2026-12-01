@@ -167,7 +167,7 @@ POST /api/v1/contracts
 - `GET /monitor/redis` INFO（连接数 / 内存 / 命中率，不含主机凭据）
 - `GET /monitor/api-stats` Prometheus 请求计数 + P50/P95/P99（最近请求窗口，不足时回退直方图插值）
 - `GET /monitor/slow-queries` 慢查询：`pg_stat_statements`（若已安装）否则 `pg_stat_activity` + 进程内 GORM 环；附 Redis SLOWLOG
-- `WS /ws/monitor` 实时快照推送（JWT query `token` 或 Bearer；需 `monitor:read`）。前端轮询为回退。
+- `WS /ws/monitor` 实时快照推送（JWT 经 `Sec-WebSocket-Protocol: starbyte.v1, <token>` 传递，或 Bearer；需 `monitor:read`；不支持 `?token=`）。前端轮询为回退。
 
 进程列表 / 网卡流量深挖本切片不做。
 
