@@ -14,6 +14,10 @@ type memRepo struct {
 	mu   sync.Mutex
 	recs map[uuid.UUID]*model.Record
 	cats map[uuid.UUID]*model.Category
+
+	lastExportReq   *dto.ListRecordRequest
+	lastExportScope *rbacModel.DataScopeCondition
+	lastExportLimit int
 }
 
 func newMem() *memRepo {
@@ -75,6 +79,25 @@ func (m *memRepo) List(_ context.Context, _ *dto.ListRecordRequest, _ *rbacModel
 		out = append(out, *m.namedOf(row))
 	}
 	return out, int64(len(out)), nil
+}
+
+func (m *memRepo) ListForExport(_ context.Context, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition, limit int) ([]model.RecordNamed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastExportReq = req
+	m.lastExportScope = scope
+	m.lastExportLimit = limit
+	out := make([]model.RecordNamed, 0, len(m.recs))
+	for _, row := range m.recs {
+		if req != nil && req.Direction != nil && row.Direction != *req.Direction {
+			continue
+		}
+		out = append(out, *m.namedOf(row))
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (m *memRepo) ListCategories(_ context.Context) ([]model.Category, error) {

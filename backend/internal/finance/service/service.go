@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	exportDTO "github.com/Yogdunana/StarByte/backend/internal/export/dto"
+	exportService "github.com/Yogdunana/StarByte/backend/internal/export/service"
 	"github.com/Yogdunana/StarByte/backend/internal/finance/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/finance/model"
 	"github.com/Yogdunana/StarByte/backend/internal/finance/repo"
@@ -14,12 +17,16 @@ import (
 	"github.com/google/uuid"
 )
 
+// exportRowLimit 与列表共用筛选，导出最多取 10000 行，避免一次拉爆内存。
+const exportRowLimit = 10000
+
 type Service interface {
 	Create(ctx context.Context, operator uuid.UUID, req *dto.CreateRecordRequest, scope *rbacModel.DataScopeCondition) (*dto.RecordResponse, error)
 	Update(ctx context.Context, operator, id uuid.UUID, req *dto.UpdateRecordRequest, scope *rbacModel.DataScopeCondition) (*dto.RecordResponse, error)
 	Delete(ctx context.Context, operator, id uuid.UUID, scope *rbacModel.DataScopeCondition) error
 	Get(ctx context.Context, viewer, id uuid.UUID, scope *rbacModel.DataScopeCondition) (*dto.RecordResponse, error)
 	List(ctx context.Context, viewer uuid.UUID, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition) ([]*dto.RecordResponse, int64, int, int, error)
+	Export(ctx context.Context, viewer uuid.UUID, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition, format string) ([]byte, string, error)
 	Categories(ctx context.Context) ([]dto.CategoryResponse, error)
 	Summary(ctx context.Context, viewer uuid.UUID, q dto.SummaryQuery, scope *rbacModel.DataScopeCondition) (*dto.SummaryResponse, error)
 }
@@ -171,6 +178,48 @@ func (s *financeService) List(ctx context.Context, viewer uuid.UUID, req *dto.Li
 		out = append(out, mapRecord(&rows[i]))
 	}
 	return out, total, page, size, nil
+}
+
+// Export 复用导出引擎同步渲染财务明细，筛选条件、排序与列表完全一致。
+func (s *financeService) Export(ctx context.Context, viewer uuid.UUID, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition, format string) ([]byte, string, error) {
+	if req == nil {
+		req = &dto.ListRecordRequest{}
+	}
+	rows, err := s.rows.ListForExport(ctx, req, rewriteScope(scope, viewer), exportRowLimit)
+	if err != nil {
+		return nil, "", fmt.Errorf("export finance records: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, "", response.NewError(response.CodeExportEmptyData, "暂无可导出的财务记录")
+	}
+	tableRows := make([][]string, 0, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		tableRows = append(tableRows, []string{
+			row.OccurredAt.Format("2006-01-02"),
+			row.CategoryName,
+			directionLabel(row.Direction),
+			strconv.FormatFloat(row.Amount, 'f', 2, 64),
+			row.DepartmentName,
+			row.Title,
+			row.Remark,
+			row.CreatorName,
+		})
+	}
+	return exportService.RenderTable(format, &exportDTO.TableExportRequest{
+		Filename: "finance_records",
+		Title:    "财务收支明细",
+		Columns:  []string{"日期", "分类", "收支方向", "金额", "部门", "标题", "备注", "登记人"},
+		Rows:     tableRows,
+		Sheet:    "财务",
+	})
+}
+
+func directionLabel(direction int16) string {
+	if direction == model.DirectionIncome {
+		return "收入"
+	}
+	return "支出"
 }
 
 func (s *financeService) Categories(ctx context.Context) ([]dto.CategoryResponse, error) {
