@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +90,56 @@ func TestFinanceSelfCannotTagForeignDept(t *testing.T) {
 	}, self)
 	require.Error(t, err)
 	assert.Equal(t, response.CodeFinanceNoAccess, err.(*response.AppError).Code)
+}
+
+func TestFinanceExportMatchesListFilters(t *testing.T) {
+	mem := newMem()
+	incomeCat := &model.Category{ID: uuid.New(), Name: "会费", Code: "dues", Direction: model.DirectionIncome}
+	expenseCat := &model.Category{ID: uuid.New(), Name: "场地", Code: "venue", Direction: model.DirectionExpense}
+	mem.cats[incomeCat.ID] = incomeCat
+	mem.cats[expenseCat.ID] = expenseCat
+	op := uuid.New()
+	add := func(cat *model.Category, amount float64, title string) {
+		id := uuid.New()
+		mem.recs[id] = &model.Record{
+			ID: id, CategoryID: cat.ID, Amount: amount, Direction: cat.Direction,
+			OccurredAt: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), Title: title, CreatedBy: &op,
+		}
+	}
+	add(incomeCat, 120.5, "秋季会费")
+	add(expenseCat, 80, "场地租金")
+	svc := New(mem)
+	ctx := context.Background()
+
+	direction := model.DirectionIncome
+	deptID := uuid.New()
+	scope := &rbacModel.DataScopeCondition{Query: "department_id = ?", Args: []interface{}{deptID}}
+	data, filename, err := svc.Export(ctx, op, &dto.ListRecordRequest{Direction: &direction, Keyword: "会费"}, scope, "excel")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(data), "PK"), "xlsx 应为 zip 容器")
+	assert.Equal(t, "finance_records.xlsx", filename)
+
+	require.NotNil(t, mem.lastExportReq)
+	assert.Equal(t, direction, *mem.lastExportReq.Direction)
+	assert.Equal(t, "会费", mem.lastExportReq.Keyword)
+	require.NotNil(t, mem.lastExportScope)
+	assert.Equal(t, "r.department_id = ?", mem.lastExportScope.Query)
+	assert.Equal(t, exportRowLimit, mem.lastExportLimit)
+
+	csvData, csvName, err := svc.Export(ctx, op, &dto.ListRecordRequest{}, nil, "csv")
+	require.NoError(t, err)
+	assert.Equal(t, "finance_records.csv", csvName)
+	assert.Contains(t, string(csvData), "日期")
+	assert.Contains(t, string(csvData), "会费")
+	assert.Contains(t, string(csvData), "收入")
+
+	_, _, err = svc.Export(ctx, op, &dto.ListRecordRequest{}, nil, "xml")
+	require.Error(t, err)
+	assert.Equal(t, response.CodeExportInvalidFormat, err.(*response.AppError).Code)
+
+	_, _, err = New(newMem()).Export(ctx, op, &dto.ListRecordRequest{}, nil, "excel")
+	require.Error(t, err)
+	assert.Equal(t, response.CodeExportEmptyData, err.(*response.AppError).Code)
 }
 
 func TestFinanceDeptScopeCannotRetagOrClear(t *testing.T) {

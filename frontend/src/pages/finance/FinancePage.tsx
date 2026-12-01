@@ -118,7 +118,7 @@ const FinancePage: React.FC = () => {
         title={t('finance.records')}
         extra={(
           <Space>
-            <Button onClick={() => { void exportFinance().catch(() => message.info(t('finance.exportReserved'))); }}>
+            <Button onClick={() => { void exportFinance().catch(() => undefined); }}>
               {t('finance.export')}
             </Button>
             {canCreate && (

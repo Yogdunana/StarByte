@@ -1,5 +1,7 @@
 import request from './request';
+import { downloadBlob } from '@/utils/download';
 import type { PageResponse } from '@/types/api';
+import type { AxiosResponse } from 'axios';
 
 export interface FinanceCategory {
   id: string;
@@ -71,6 +73,21 @@ export function getFinanceSummary(params?: Record<string, unknown>): Promise<Fin
   return request.get('/finance/summary', { params });
 }
 
-export function exportFinance(): Promise<void> {
-  return request.get('/finance/export');
+export interface FinanceExportParams {
+  keyword?: string;
+  direction?: number;
+  category_id?: string;
+  department_id?: string;
+  from?: string;
+  to?: string;
+  format?: 'excel' | 'csv';
+}
+
+export async function exportFinance(params: FinanceExportParams = {}): Promise<void> {
+  const format = params.format ?? 'excel';
+  const response: AxiosResponse = await request.get('/finance/export', {
+    params: { ...params, format },
+    responseType: 'blob',
+  });
+  downloadBlob(response.data as Blob, `finance_records.${format === 'csv' ? 'csv' : 'xlsx'}`);
 }

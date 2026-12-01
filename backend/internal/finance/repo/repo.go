@@ -18,6 +18,7 @@ type Repository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Record, error)
 	GetNamed(ctx context.Context, id uuid.UUID) (*model.RecordNamed, error)
 	List(ctx context.Context, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition) ([]model.RecordNamed, int64, error)
+	ListForExport(ctx context.Context, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition, limit int) ([]model.RecordNamed, error)
 	ListCategories(ctx context.Context) ([]model.Category, error)
 	GetCategory(ctx context.Context, id uuid.UUID) (*model.Category, error)
 	Summary(ctx context.Context, from, to, categoryID string, scope *rbacModel.DataScopeCondition) ([]model.SummaryRow, []model.CategorySumRow, error)
@@ -78,6 +79,17 @@ func (r *repository) List(ctx context.Context, req *dto.ListRecordRequest, scope
 	var rows []model.RecordNamed
 	err := q.Order("r.occurred_at DESC, r.created_at DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
 	return rows, total, err
+}
+
+// ListForExport 复用列表的筛选与排序一次性取导出数据，limit 由调用方限制。
+func (r *repository) ListForExport(ctx context.Context, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition, limit int) ([]model.RecordNamed, error) {
+	if limit <= 0 {
+		return []model.RecordNamed{}, nil
+	}
+	var rows []model.RecordNamed
+	err := applyList(r.named(ctx), req, scope).
+		Order("r.occurred_at DESC, r.created_at DESC").Limit(limit).Find(&rows).Error
+	return rows, err
 }
 
 func applyList(q *gorm.DB, req *dto.ListRecordRequest, scope *rbacModel.DataScopeCondition) *gorm.DB {

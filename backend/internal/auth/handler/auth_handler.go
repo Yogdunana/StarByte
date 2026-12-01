@@ -172,58 +172,6 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	response.OKWithoutData(c)
 }
 
-// WechatQRCode handles POST /api/v1/auth/wechat/qrcode
-// @Summary 获取微信登录二维码（预留）
-// @Description 返回微信扫码登录二维码链接（接口预留，一期不实现）
-// @Tags 认证
-// @Produce json
-// @Success 200 {object} response.Response
-// @Failure 400 {object} response.Response
-// @Failure 401 {object} response.Response
-// @Router /auth/wechat/qrcode [post]
-// @Security BearerAuth
-func (h *AuthHandler) WechatQRCode(c *gin.Context) {
-	response.NotImplemented(c, "微信扫码登录功能暂未开通")
-}
-
-// WechatCallback handles POST /api/v1/auth/wechat/callback
-// @Summary 微信登录回调（预留）
-// @Description 微信扫码登录回调接口（接口预留，一期不实现）
-// @Tags 认证
-// @Accept json
-// @Produce json
-// @Param request body dto.WechatLoginRequest true "微信授权码"
-// @Success 200 {object} response.Response
-// @Failure 400 {object} response.Response
-// @Failure 401 {object} response.Response
-// @Router /auth/wechat/callback [post]
-// @Security BearerAuth
-func (h *AuthHandler) WechatCallback(c *gin.Context) {
-	response.NotImplemented(c, "微信登录回调功能暂未开通")
-}
-
-// OAuthLogin handles POST /api/v1/auth/oauth/{provider}
-// @Summary 第三方 OAuth 登录（预留）
-// @Description 通用第三方 OAuth 登录接口（接口预留，一期不实现）
-// @Tags 认证
-// @Accept json
-// @Produce json
-// @Param provider path string true "OAuth 提供者（github/google 等）"
-// @Param request body dto.OAuthLoginRequest true "OAuth 授权码"
-// @Success 200 {object} response.Response
-// @Failure 400 {object} response.Response
-// @Failure 401 {object} response.Response
-// @Router /auth/oauth/{provider} [post]
-// @Security BearerAuth
-func (h *AuthHandler) OAuthLogin(c *gin.Context) {
-	provider := c.Param("provider")
-	if provider == "" {
-		response.NotImplemented(c, "第三方 OAuth 登录功能暂未开通")
-		return
-	}
-	response.NotImplemented(c, "第三方 OAuth 登录功能暂未开通: "+provider)
-}
-
 // CASStatus handles GET /api/v1/auth/cas/status
 // @Summary 学校统一认证是否开通
 // @Tags 认证
@@ -441,7 +389,7 @@ func (h *AuthHandler) ResendVerification(c *gin.Context) {
 }
 
 // RegisterRoutes registers all authentication routes.
-// public routes (no auth): login, refresh, wechat, oauth
+// public routes (no auth): login, refresh, cas
 // protected routes (auth): logout, me, password, sessions
 // loginRateLimiter is an optional middleware applied to the login endpoint
 // for brute-force protection (e.g., 5 req/min). Pass nil to skip.
@@ -462,9 +410,6 @@ func RegisterRoutes(
 				authGroup.POST("/login", handler.Login)
 			}
 			authGroup.POST("/refresh", handler.RefreshToken)
-			authGroup.POST("/wechat/qrcode", handler.WechatQRCode)
-			authGroup.POST("/wechat/callback", handler.WechatCallback)
-			authGroup.POST("/oauth/:provider", handler.OAuthLogin)
 			authGroup.GET("/cas/status", handler.CASStatus)
 			authGroup.GET("/cas/login", handler.CASLogin)
 			authGroup.GET("/cas/callback", handler.CASCallback)

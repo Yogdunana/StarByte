@@ -229,7 +229,6 @@ type HubManager interface {
 	RegisterClient(userID uuid.UUID, conn *websocket.Conn)
 	UnregisterClient(userID uuid.UUID, conn *websocket.Conn)
 	PushToUser(userID uuid.UUID, message interface{}) error
-	PushToChannel(channel string, message interface{}) error
 	GetOnlineUsers() []uuid.UUID
 }
 
@@ -299,12 +298,6 @@ func (h *Hub) PushToUser(userID uuid.UUID, message interface{}) error {
 				zap.Error(err))
 		}
 	}
-	return nil
-}
-
-// PushToChannel 向频道推送消息（目前不支持，预留）
-func (h *Hub) PushToChannel(channel string, message interface{}) error {
-	// 预留：未来实现频道订阅功能
 	return nil
 }
 

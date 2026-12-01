@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"net/http"
+	"strings"
+
 	"github.com/Yogdunana/StarByte/backend/internal/finance/dto"
 	"github.com/Yogdunana/StarByte/backend/internal/finance/service"
 	rbacModel "github.com/Yogdunana/StarByte/backend/internal/rbac/model"
@@ -221,12 +224,35 @@ func (h *Handler) Summary(c *gin.Context) {
 	response.OK(c, out)
 }
 
-// Export 导出预留
-// @Summary 导出 Excel（二期）
+// Export 导出财务记录
+// @Summary 导出财务记录
+// @Description 按与列表一致的筛选条件导出 CSV/Excel，最多 10000 行
 // @Tags 财务
-// @Produce json
-// @Router /finance/export [get]
+// @Produce application/octet-stream
 // @Security BearerAuth
+// @Param format query string false "导出格式" Enums(csv, excel)
+// @Success 200 {file} file "导出文件"
+// @Failure 400 {object} response.Response
+// @Failure 401 {object} response.Response
+// @Router /finance/export [get]
 func (h *Handler) Export(c *gin.Context) {
-	response.NotImplemented(c, "财务导出将在二期接入导出引擎")
+	userID, err := currentUser(c)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	var req dto.ListRecordRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		response.BadRequest(c, "参数错误")
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(c.DefaultQuery("format", "excel")))
+	data, filename, err := h.svc.Export(c.Request.Context(), userID, &req, dataScope(c), format)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	c.Header("Content-Disposition", "attachment; filename=\""+filename+"\"")
+	c.Header("Content-Transfer-Encoding", "binary")
+	c.Data(http.StatusOK, "application/octet-stream", data)
 }

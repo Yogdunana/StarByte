@@ -27,17 +27,6 @@ type LogoutRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-// WechatLoginRequest 微信扫码登录请求（预留）
-type WechatLoginRequest struct {
-	Code string `json:"code" binding:"required"`
-}
-
-// OAuthLoginRequest 第三方 OAuth 登录请求（预留）
-type OAuthLoginRequest struct {
-	Code  string `json:"code" binding:"required"`
-	State string `json:"state"`
-}
-
 // CASExchangeRequest 用一次性 code 换取系统 JWT
 type CASExchangeRequest struct {
 	Code string `json:"code" binding:"required"`
