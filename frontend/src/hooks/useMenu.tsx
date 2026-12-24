@@ -29,9 +29,12 @@ import {
 } from '@ant-design/icons';
 
 import routes, { AppRouteObject, RouteMeta } from '@/router/routes';
+import { applyMenuPreferences } from '@/hooks/menuMerge';
+import { menuGroupLabel } from '@/router/menuGroups';
 import { selectCollapsed } from '@/store/slices/appSlice';
 import { isRegisteredOnly, registeredPageAllowed } from '@/utils/registeredUser';
-import { selectPermissions, selectRoles } from '@/store/slices/userSlice';
+import { selectCurrentUser, selectPermissions, selectRoles } from '@/store/slices/userSlice';
+import { selectPreferencesForOwner, selectTemplateForOwner } from '@/store/slices/menuDataSlice';
 import { useFeatureFlags } from '@/hooks/useFeature';
 import { useTranslation } from 'react-i18next';
 
@@ -53,6 +56,9 @@ interface MenuNode {
   label: string;
   children?: MenuNode[];
 }
+
+/** 顶层菜单节点类型（供菜单设置等页面复用同一份菜单数据）。 */
+export type { MenuNode };
 
 const iconMap: Record<string, React.FC> = {
   DashboardOutlined,
@@ -181,21 +187,18 @@ function toAntdItems(nodes: MenuNode[]): MenuItem[] {
 }
 
 /**
- * 侧栏菜单：按权限过滤、关键词搜索、折叠与 selected/open keys。
+ * 第一层菜单数据：权限 / featureFlag / meta.hidden 过滤后的顶层菜单节点。
+ *
+ * 尚未应用工作空间模板与个人偏好，顺序为 routes.tsx 的静态声明顺序。
+ * 菜单渲染（useMenu）与菜单设置页共用这一个入口，保证候选菜单来自同一菜单引擎。
  */
-export function useMenu(): UseMenuResult {
+export function useMenuBaseNodes(): MenuNode[] {
   const uiLanguage = useLocale();
-  const location = useLocation();
-  const collapsed = useSelector(selectCollapsed);
   const permissions = useSelector(selectPermissions);
-  const roles = useSelector(selectRoles);
-  const registeredOnly = isRegisteredOnly(roles);
   const { flags } = useFeatureFlags();
   const { t } = useTranslation();
-  const [searchKeyword, setSearchKeyword] = useState('');
-  const [openKeys, setOpenKeys] = useState<string[]>([]);
 
-  const allNodes = useMemo(() => {
+  return useMemo(() => {
     // Invalidate cached labels when the selected language changes.
     void uiLanguage;
     const layoutRoute = (routes as AppRouteObject[]).find((r) =>
@@ -203,58 +206,90 @@ export function useMenu(): UseMenuResult {
     );
     const labelOf = (path: string, fallback: string) =>
       t(`menu.${path}`, { defaultValue: fallback });
-    const nodes = layoutRoute?.children
+    return layoutRoute?.children
       ? buildMenuNodes(layoutRoute.children, permissions, '', labelOf, flags)
       : [];
-    if (!registeredOnly) return nodes;
+  }, [permissions, flags, t, uiLanguage]);
+}
+
+/**
+ * 侧栏菜单：按权限过滤、关键词搜索、折叠与 selected/open keys。
+ */
+export function useMenu(): UseMenuResult {
+  const uiLanguage = useLocale();
+  const location = useLocation();
+  const collapsed = useSelector(selectCollapsed);
+  const roles = useSelector(selectRoles);
+  const registeredOnly = isRegisteredOnly(roles);
+  const ownerKey = useSelector(selectCurrentUser)?.id ?? null;
+  // 仅当模板属于当前用户且状态为 ready 时返回，否则为 null（回退静态菜单）
+  const template = useSelector(selectTemplateForOwner(ownerKey));
+  // 个人偏好与模板同源；无偏好 / 加载失败时为 []，即全部沿用模板默认
+  const preferences = useSelector(selectPreferencesForOwner(ownerKey));
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
+
+  const candidateNodes = useMenuBaseNodes();
+
+  // 第一层：权限 / featureFlag / meta.hidden / 注册用户限制（模板永远无法绕过）
+  const baseNodes = useMemo(() => {
+    // Invalidate cached labels when the selected language changes.
+    void uiLanguage;
+    if (!registeredOnly) return candidateNodes;
     const filter = (items: MenuNode[]): MenuNode[] =>
       items.flatMap((node) => {
         const children = node.children ? filter(node.children) : undefined;
         return children?.length || registeredPageAllowed(node.key) ? [{ ...node, children }] : [];
       });
-    return [...filter(nodes), { key: '/charter', label: tx('协会章程'), icon: <ReadOutlined /> }];
-  }, [permissions, flags, t, uiLanguage, registeredOnly]);
+    return filter(candidateNodes);
+  }, [candidateNodes, registeredOnly, uiLanguage]);
+
+  // 第二层：模板合并 + 个人偏好（显隐 / 排序 / 分组）；无模板且无偏好时原样返回
+  const merged = useMemo(() => {
+    void uiLanguage;
+    const result = applyMenuPreferences(baseNodes, template?.menu_config ?? null, preferences);
+    if (!registeredOnly) return result;
+    // /charter 不参与模板排序，仍由注册用户逻辑固定追加在末尾
+    const charter: MenuNode = { key: '/charter', label: tx('协会章程'), icon: <ReadOutlined /> };
+    return { ...result, nodes: [...result.nodes, charter] };
+  }, [baseNodes, template, preferences, registeredOnly, uiLanguage]);
 
   const visibleNodes = useMemo(() => {
     void uiLanguage;
-    return filterMenuNodes(allNodes, searchKeyword);
-  }, [allNodes, searchKeyword, uiLanguage]);
+    return filterMenuNodes(merged.nodes, searchKeyword);
+  }, [merged, searchKeyword, uiLanguage]);
 
   const menuItems = useMemo(() => {
     // Invalidate cached labels when the selected language changes.
     void uiLanguage;
-    const sections = [
-      { title: tx('我的工作'), keys: ['/dashboard', '/notification'] },
-      { title: tx('成员与招新'), keys: ['/member', '/interview', '/discipline'] },
-      {
-        title: tx('协作与活动'),
-        keys: ['/task', '/meeting', '/internship', '/announcement', '/knowledge', '/leave'],
-      },
-      { title: tx('资源与财务'), keys: ['/files', '/finance', '/contract', '/stats'] },
-      {
-        title: tx('组织与系统'),
-        keys: ['/user', '/workflow', '/forms', '/system', '/monitor', '/backup'],
-      },
-    ];
-    const known = new Set(sections.flatMap((section) => section.keys));
-    const otherNodes = visibleNodes.filter((node) => !known.has(node.key));
-    return [
-      ...sections.flatMap((section) => {
-        const children = visibleNodes.filter((node) => section.keys.includes(node.key));
-        return children.length
-          ? [
-              {
-                type: 'group' as const,
-                key: section.title,
-                label: section.title,
-                children: toAntdItems(children),
-              },
-            ]
-          : [];
-      }),
-      ...toAntdItems(otherNodes),
-    ];
-  }, [visibleNodes, uiLanguage]);
+    const visibleKeys = new Set(visibleNodes.map((node) => node.key));
+
+    // 分组：顺序与成员均来自合并结果；搜索后为空的组不渲染
+    const groupItems = merged.groups.flatMap((bucket) => {
+      const groupKey = bucket.key;
+      if (!groupKey) return [];
+      const children = bucket.nodes.filter((node) => visibleKeys.has(node.key));
+      if (children.length === 0) return [];
+      return [
+        {
+          type: 'group' as const,
+          key: `menu-group-${groupKey}`,
+          label: menuGroupLabel(groupKey),
+          children: toAntdItems(children),
+        },
+      ];
+    });
+
+    // 未归入任何分组的节点（如 /charter、无模板时的 /activity、/schedule）追加在末尾
+    const grouped = new Set(
+      merged.groups
+        .filter((bucket) => bucket.key !== null)
+        .flatMap((bucket) => bucket.nodes.map((node) => node.key)),
+    );
+    const tail = visibleNodes.filter((node) => !grouped.has(node.key));
+
+    return [...groupItems, ...toAntdItems(tail)];
+  }, [merged, visibleNodes, uiLanguage]);
   const selectedKeys = useMemo(() => {
     void uiLanguage;
     return [location.pathname];

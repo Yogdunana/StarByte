@@ -32,6 +32,7 @@
 | 32000-32999 | 数据备份 |
 | 33000-33999 | 知识库 / CMS |
 | 34000-34999 | 特性开关 / 灰度 |
+| 35000-35999 | 工作空间模板（35001 不存在 / 35002 保护禁删 / 35003 编码重复 / 35004 配置非法 / 35005 激活冲突） |
 
 ## 请求 / 响应示例
 
@@ -156,6 +157,21 @@ POST /api/v1/contracts
 - RBAC：`/system/roles` `/system/permissions` `/system/departments` `/system/positions`
 - 审计：`/system/audit-logs`（含 traces/reports/archives）
 - 字典 / 配置 / 缓存 / 调度 / 搜索 / 导出：见 `/system/*` 与 `/export/*`
+
+### 工作空间模板（workspace-template）
+
+- `GET /system/workspace-templates`（`workspace:read`，分页 `page` / `page_size`）
+- `GET /system/workspace-templates/:id`（`workspace:read`）
+- `POST /system/workspace-templates`（`workspace:create`，`code` 唯一，创建后不自动激活）
+- `PUT /system/workspace-templates/:id`（`workspace:update`，仅改 name / description / menu_config，`code` 不可改）
+- `DELETE /system/workspace-templates/:id`（`workspace:delete`；系统预置模板与当前激活模板禁删，返回 `35002`）
+- `PUT /system/workspace-templates/:id/activate`（`workspace:apply`，全局唯一激活，重复激活幂等成功且不产生业务审计）
+- `GET /workspace/templates/active`（**仅 JWT**，返回当前激活模板，无激活时 `data=null`）
+
+`menu_config` 为数组，元素 `{ "path": "/task", "visible": true, "group_key": "collab" }`：
+数组顺序即菜单顺序；`visible` 为模板默认显隐；`group_key` 取 `work|recruit|collab|resources|org`。
+写入时后端校验结构（≤200 项、path 以 `/` 开头且唯一、group_key 格式），非法返回 `35004`；
+path 是否为真实菜单由前端按 `routes.tsx` 白名单过滤。
 
 健康检查（无前缀）：`GET /health` `GET /health/ready` `GET /metrics`。
 

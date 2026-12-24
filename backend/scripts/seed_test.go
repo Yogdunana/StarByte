@@ -24,6 +24,25 @@ func TestAllSeedPermissions_Count(t *testing.T) {
 	}
 }
 
+func TestAllSeedPermissions_WorkspaceCodes(t *testing.T) {
+	got := map[string]seedPerm{}
+	for _, p := range allSeedPermissions() {
+		if p.Resource == "workspace" {
+			got[p.Code] = p
+		}
+	}
+	for _, need := range []string{
+		"workspace:read", "workspace:create", "workspace:update",
+		"workspace:delete", "workspace:apply",
+	} {
+		p, ok := got[need]
+		assert.True(t, ok, "missing permission %s", need)
+		assert.Equal(t, "workspace", p.Resource)
+	}
+	// 激活是独立权限码，不能被 moduleCRUD 的 read/create/update/delete 覆盖。
+	assert.Equal(t, "apply", got["workspace:apply"].Action)
+}
+
 func TestSeedRoles_IncludesRequired(t *testing.T) {
 	codes := map[string]bool{}
 	for _, r := range seedRolesData {
