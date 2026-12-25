@@ -1312,6 +1312,7 @@
   "草稿已保存": "Draft saved",
   "获取用户信息失败": "Failed to fetch user information",
   "获取通知失败": "Failed to fetch notifications",
+  "工作空间模板加载失败": "Failed to load workspace template",
   "行（每行一条，逗号分隔）": "Rows (one per line, comma-separated)",
   "补充": "Supplement",
   "补充材料": "Additional materials",
@@ -1670,5 +1671,7 @@
   "没写角色的按预备干事处理": "No role means probationary",
   "批量录入的人没有入会申请记录，预备期落在档案的 probation_until 上，定时任务每分钟扫一遍，满一个月自动转正式干事。": "Bulk-imported people have no admission application, so probation is stored in the profile probation_until field; a scheduled job scans every minute and promotes them after a full month.",
   "重跑同一份名单是幂等的": "Re-running the same list is idempotent",
-  "按学号定位：内容没变就记为「无变化」，不做二次写入；已经停用或已经转正式的成员不会因为重复导入被降级。单次最多 500 行。": "Matched by student number: unchanged rows are reported as unchanged and not written again, and a disabled or already promoted member is never downgraded by a repeated import. Up to 500 rows per request."
+  "按学号定位：内容没变就记为「无变化」，不做二次写入；已经停用或已经转正式的成员不会因为重复导入被降级。单次最多 500 行。": "Matched by student number: unchanged rows are reported as unchanged and not written again, and a disabled or already promoted member is never downgraded by a repeated import. Up to 500 rows per request.",
+  "工作空间模板": "Workspace templates",
+  "菜单设置": "Menu settings"
 }

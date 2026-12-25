@@ -313,9 +313,9 @@ func httpStatusFromCode(code int) int {
 		return http.StatusUnauthorized
 	case CodeForbidden, CodeWorkflowTaskNoAccess, CodeVoteNoAccess, CodeVoteResultPending, CodeMeetingNotAttendee, CodeTaskNoAccess, CodeScheduleNoAccess, CodeCalendarNoAccess, CodeLeaveNoAccess, CodeMonitorWSForbidden, CodeKnowledgeNoAccess, CodeFeatureDisabled, CodeEmailUnverified:
 		return http.StatusForbidden
-	case CodeNotFound, CodeScheduleNotFound, CodeCalendarNotFound, CodeScheduleAttendeeGone, CodeLeaveNotFound, CodeLeaveTypeNotFound, CodeBackupNotFound, CodeKnowledgeNotFound, CodeFeatureNotFound, CodeFeatureNoRollback:
+	case CodeNotFound, CodeScheduleNotFound, CodeCalendarNotFound, CodeScheduleAttendeeGone, CodeLeaveNotFound, CodeLeaveTypeNotFound, CodeBackupNotFound, CodeKnowledgeNotFound, CodeFeatureNotFound, CodeFeatureNoRollback, CodeMenuPrefsMenuNotFound:
 		return http.StatusNotFound
-	case CodeConflict, CodeBackupBusy, CodeKnowledgeConflict, CodeUserExists, CodeMemberStudentExists:
+	case CodeConflict, CodeBackupBusy, CodeKnowledgeConflict, CodeUserExists, CodeMemberStudentExists, CodeMenuPrefsVersionConflict:
 		return http.StatusConflict
 	case CodeTooManyReq, CodeRateLimited:
 		return http.StatusTooManyRequests

@@ -82,6 +82,10 @@ const DocsIndexPage = lazy(() => import('@/pages/public/DocsIndexPage'));
 const PublicDocPage = lazy(() => import('@/pages/public/DocPage'));
 const KnowledgeAdminPage = lazy(() => import('@/pages/knowledge/AdminPage'));
 const FeaturePage = lazy(() => import('@/pages/system/features/FeaturePage'));
+const WorkspaceTemplatePage = lazy(
+  () => import('@/pages/system/workspace-templates/WorkspaceTemplatePage'),
+);
+const MenuPrefsPage = lazy(() => import('@/pages/settings/menu-prefs/MenuPrefsPage'));
 const MemberPortalPage = lazy(() => import('@/pages/member/portal/PortalPage'));
 const Forbidden = lazy(() => import('@/pages/error/Forbidden'));
 const NotFound = lazy(() => import('@/pages/error/NotFound'));
@@ -1056,7 +1060,28 @@ const routes: AppRouteObject[] = [
               permission: 'feature:read',
             },
           },
+          {
+            path: 'workspace-templates',
+            element: lazyGuarded(WorkspaceTemplatePage, 'workspace:read'),
+            meta: {
+              get title() {
+                return tx('工作空间模板');
+              },
+              permission: 'workspace:read',
+            },
+          },
         ],
+      },
+      {
+        path: 'settings/menu-prefs',
+        element: lazyGuarded(MenuPrefsPage, 'menu-prefs.preference.read'),
+        meta: {
+          get title() {
+            return tx('菜单设置');
+          },
+          icon: 'SettingOutlined',
+          permission: 'menu-prefs.preference.read',
+        },
       },
       {
         path: '*',

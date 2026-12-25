@@ -39,6 +39,7 @@ package response
 //	32000-32999 Backup / restore (#88)
 //	33000-33999 Knowledge / public CMS (#58 / #180)
 //	34000-34999 Feature flags / grayscale (#98)
+//	35000-35999 Workspace template (workspace-template, 迁移 000080)
 //
 //	Note: issue #71 asked for 9000-9499, but that range is already owned by
 //	the task module (9000-9999). Export therefore uses 17000-17999 (after
@@ -368,6 +369,17 @@ const (
 	CodeFeatureProtected   = 34006 // 系统预置开关不可删除
 	CodeFeatureDisabled    = 34007 // 当前用户未命中灰度
 	CodeFeatureNoRollback  = 34008 // 没有可回滚的审计快照
+
+	// ===== Workspace template (workspace-template, 35000-35999) =====
+	CodeWorkspaceTplNotFound   = 35001 // 工作空间模板不存在
+	CodeWorkspaceTplProtected  = 35002 // 系统预置或当前激活的模板禁止删除
+	CodeWorkspaceTplCodeExists = 35003 // 模板编码已存在
+	CodeWorkspaceCfgInvalid    = 35004 // menu_config 结构不合法
+	CodeWorkspaceActivateBusy  = 35005 // 模板激活冲突，请刷新后重试
+
+	// ===== Menu preferences (menu-prefs, 36000-36999) =====
+	CodeMenuPrefsVersionConflict = 36001 // 个人菜单偏好版本冲突，请刷新后重试
+	CodeMenuPrefsMenuNotFound    = 36002 // 菜单不存在、已失效或不在当前模板中
 )
 
 // ModuleRanges maps each module name to its error-code range [min, max].
@@ -407,4 +419,5 @@ var ModuleRanges = map[string][2]int{
 	"backup":       {32000, 32999},
 	"knowledge":    {33000, 33999},
 	"feature":      {34000, 34999},
+	"workspace":    {35000, 35999},
 }

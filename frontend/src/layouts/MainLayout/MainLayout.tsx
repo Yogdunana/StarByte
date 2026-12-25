@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'motion/react';
 import TopBar from './components/TopBar';
 import { useMenu } from '@/hooks/useMenu';
+import { useMenuData } from '@/hooks/useMenuData';
 import { FeatureProvider } from '@/hooks/useFeature';
 import { useViewport } from '@/hooks/useViewport';
 import { fadeRight, fadeUp, shellTransition } from '@/motion/tokens';
@@ -17,6 +18,8 @@ const MainLayoutInner: React.FC = () => {
   const navigate = useNavigate();
   const { phone, compact: compactViewport } = useViewport();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // 登录后在布局层统一加载一次激活模板；桌面 Sider 与移动 Drawer 共用同一份菜单数据
+  useMenuData();
   const { menuItems, selectedKeys, openKeys, setOpenKeys, collapsed, searchKeyword, setSearchKeyword } = useMenu();
   const compact = !compactViewport && collapsed;
   const navigation = (

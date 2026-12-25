@@ -4,6 +4,7 @@ import userReducer from './slices/userSlice';
 import appReducer from './slices/appSlice';
 import notificationReducer from './slices/notificationSlice';
 import workflowReducer from './slices/workflowSlice';
+import menuDataReducer from './slices/menuDataSlice';
 
 export const store = configureStore({
   reducer: {
@@ -12,6 +13,7 @@ export const store = configureStore({
     app: appReducer,
     notification: notificationReducer,
     workflow: workflowReducer,
+    menuData: menuDataReducer,
   },
   devTools: process.env.NODE_ENV !== 'production',
 });

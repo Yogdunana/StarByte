@@ -165,6 +165,18 @@ func allSeedPermissions() []seedPerm {
 	perms = append(perms, moduleCRUD("doc", "文档")...)
 	perms = append(perms, seedPerm{Name: "文档发布", Code: "doc:publish", Resource: "doc", Action: "publish"})
 	perms = append(perms, seedPerm{Name: "文件全量查看", Code: "file:read:all", Resource: "file", Action: "read_all"})
+	// 工作空间模板：CRUD + 激活。激活单独成码 workspace:apply，
+	// 不并入 moduleCRUD，避免被「resource + action」规则误授给其他角色。
+	perms = append(perms, moduleCRUD("workspace", "工作空间模板")...)
+	perms = append(perms, seedPerm{Name: "工作空间模板激活", Code: "workspace:apply", Resource: "workspace", Action: "apply"})
+	// 菜单设置（menu-prefs）：个人菜单显隐、排序、恢复默认。
+	// 权限码沿用 PRD §6.1 的命名；resource 统一记为 menu_prefs，
+	// 便于按资源批量授权，也避免与平台级 menu 配置混淆。
+	perms = append(perms,
+		seedPerm{Name: "查看个人菜单偏好", Code: "menu-prefs.preference.read", Resource: "menu_prefs", Action: "read"},
+		seedPerm{Name: "保存个人菜单偏好", Code: "menu-prefs.preference.update", Resource: "menu_prefs", Action: "update"},
+		seedPerm{Name: "恢复个人菜单默认", Code: "menu-prefs.preference.reset", Resource: "menu_prefs", Action: "reset"},
+	)
 	return perms
 }
 
@@ -236,10 +248,18 @@ func seedRolePermissions(db *gorm.DB) error {
 		CROSS JOIN permissions p
 		WHERE r.code IN ('president', 'super_admin')
  AND (r.code = 'president' OR p.resource <> 'interview_private')
- AND (r.code <> 'president' OR (p.resource NOT IN ('role','permission','config','cache','scheduler','monitor','backup','system','session') AND p.code NOT IN ('user:create','user:update','user:delete')))
+ AND (r.code <> 'president' OR (p.resource NOT IN ('role','permission','config','cache','scheduler','monitor','backup','system','session','workspace') AND p.code NOT IN ('user:create','user:update','user:delete')))
 		ON CONFLICT (role_id, permission_id) DO NOTHING
 	`).Error; err != nil {
 		return fmt.Errorf("assign all perms to president: %w", err)
+	}
+
+	// 工作空间模板：会长拥有读/建/改/激活，不授予删除（删除仅超管）。
+	// workspace 已在上一段 CROSS JOIN 中被排除，这里显式授予，避免越权或漏权。
+	if err := assignPermCodes(db, "president", "all", []string{
+		"workspace:read", "workspace:create", "workspace:update", "workspace:apply",
+	}); err != nil {
+		return err
 	}
 
 	// 副会长：可读运行时配置，但不能改/删（与 system:config 对齐，避免绕过实习/投票开关）
@@ -248,10 +268,28 @@ func seedRolePermissions(db *gorm.DB) error {
 		SELECT uuid_generate_v4(), r.id, p.id, CASE WHEN p.resource = 'interview_private' THEN 'department_and_sub' ELSE 'all' END
 		FROM roles r CROSS JOIN permissions p
 		WHERE r.code = 'vice_president'
+		  AND p.resource <> 'workspace'
 		  AND p.code NOT IN ('system:config', 'config:create', 'config:update', 'config:delete', 'cache:delete', 'cache:manage', 'scheduler:create', 'scheduler:update', 'scheduler:delete', 'scheduler:run', 'scheduler:manage')
 		ON CONFLICT (role_id, permission_id) DO NOTHING
 	`).Error; err != nil {
 		return fmt.Errorf("assign vice_president perms: %w", err)
+	}
+
+	// 工作空间模板：副会长只读。
+	if err := assignPermCodes(db, "vice_president", "all", []string{"workspace:read"}); err != nil {
+		return err
+	}
+
+	// 菜单设置：所有角色都可管理「自己」的菜单偏好（不涉及他人数据，
+	// 因此按 all 数据范围授予，语义上仍只作用于当前登录用户）。
+	if err := db.Exec(`
+		INSERT INTO role_permissions (id, role_id, permission_id, data_scope)
+		SELECT uuid_generate_v4(), r.id, p.id, 'all'
+		FROM roles r CROSS JOIN permissions p
+		WHERE p.code IN ('menu-prefs.preference.read', 'menu-prefs.preference.update', 'menu-prefs.preference.reset')
+		ON CONFLICT (role_id, permission_id) DO NOTHING
+	`).Error; err != nil {
+		return fmt.Errorf("assign menu-prefs perms: %w", err)
 	}
 	if err := db.Exec(`
 		DELETE FROM role_permissions rp
@@ -268,7 +306,7 @@ func seedRolePermissions(db *gorm.DB) error {
 		INSERT INTO role_permissions (id, role_id, permission_id, data_scope)
 		SELECT uuid_generate_v4(), r.id, p.id, 'department'
 		FROM roles r CROSS JOIN permissions p
-		WHERE r.code = 'minister' AND p.resource <> 'monitor' AND p.resource <> 'backup' AND (
+		WHERE r.code = 'minister' AND p.resource <> 'monitor' AND p.resource <> 'backup' AND p.resource <> 'workspace' AND (
 			p.action = 'read'
 			OR (p.resource IN ('member','interview','meeting','task','internship','schedule','file','workflow','notification','finance','discipline','contract','activity','announcement','doc')
 			    AND p.action IN ('create','update'))
@@ -298,7 +336,7 @@ func seedRolePermissions(db *gorm.DB) error {
 		INSERT INTO role_permissions (id, role_id, permission_id, data_scope)
 		SELECT uuid_generate_v4(), r.id, p.id, 'department'
 		FROM roles r CROSS JOIN permissions p
-		WHERE r.code = 'vice_minister' AND p.resource <> 'interview_private' AND p.resource <> 'monitor' AND p.resource <> 'backup' AND (
+		WHERE r.code = 'vice_minister' AND p.resource <> 'interview_private' AND p.resource <> 'monitor' AND p.resource <> 'backup' AND p.resource <> 'workspace' AND (
 			p.action = 'read'
 			OR (p.resource IN ('member','interview','meeting','task','internship','schedule','file','finance','discipline','contract','activity','announcement','doc')
 			    AND p.action = 'create')

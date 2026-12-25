@@ -71,6 +71,9 @@ import (
 	memberidentity "github.com/Yogdunana/StarByte/backend/internal/member/identity"
 	memberRepo "github.com/Yogdunana/StarByte/backend/internal/member/repo"
 	memberService "github.com/Yogdunana/StarByte/backend/internal/member/service"
+	menuprefsHandler "github.com/Yogdunana/StarByte/backend/internal/menuprefs/handler"
+	menuprefsRepo "github.com/Yogdunana/StarByte/backend/internal/menuprefs/repo"
+	menuprefsService "github.com/Yogdunana/StarByte/backend/internal/menuprefs/service"
 	monitorHandler "github.com/Yogdunana/StarByte/backend/internal/monitor/handler"
 	monitorService "github.com/Yogdunana/StarByte/backend/internal/monitor/service"
 	notifHandler "github.com/Yogdunana/StarByte/backend/internal/notification/handler"
@@ -100,6 +103,9 @@ import (
 	"github.com/Yogdunana/StarByte/backend/internal/user/service"
 	"github.com/Yogdunana/StarByte/backend/internal/workflow"
 	wfHandler "github.com/Yogdunana/StarByte/backend/internal/workflow/handler"
+	workspaceHandler "github.com/Yogdunana/StarByte/backend/internal/workspace/handler"
+	workspaceRepo "github.com/Yogdunana/StarByte/backend/internal/workspace/repo"
+	workspaceService "github.com/Yogdunana/StarByte/backend/internal/workspace/service"
 	"github.com/Yogdunana/StarByte/backend/pkg/config"
 	"github.com/Yogdunana/StarByte/backend/pkg/configstore"
 	"github.com/Yogdunana/StarByte/backend/pkg/database"
@@ -477,6 +483,16 @@ func main() {
 	expSvc := exportService.NewExportService(expRepo, objectStore, exportService.NewNotifReady(notifSvc))
 	expH := exportHandler.NewExportHandler(expSvc)
 
+	// 工作空间模板（/system/workspace-templates 管理端 + /workspace/templates/active 全员只读）
+	wsTplRepo := workspaceRepo.NewWorkspaceTemplateRepository(database.DB())
+	wsTplSvc := workspaceService.NewWorkspaceTemplateService(database.DB(), wsTplRepo)
+	wsTplH := workspaceHandler.NewWorkspaceTemplateHandler(wsTplSvc)
+
+	// 菜单设置（/me/menu-preferences，menu-prefs.preference.* 权限码）
+	menuPrefRepo := menuprefsRepo.NewUserMenuPreferenceRepository(database.DB())
+	menuPrefSvc := menuprefsService.NewMenuPreferenceService(database.DB(), menuPrefRepo)
+	menuPrefH := menuprefsHandler.NewMenuPreferenceHandler(menuPrefSvc)
+
 	// 审计日志模块
 	auditR := auditRepo.NewAuditRepo(database.DB())
 	auditSvc := auditService.NewAuditServiceWithStore(auditR, &cfg.MinIO, objectStore)
@@ -639,6 +655,12 @@ func main() {
 			logger.Error("sync backup schedule failed", zap.Error(err))
 		}
 		schedEng.Start()
+
+		// 工作空间模板路由（/system/workspace-templates/*，workspace:* 权限码）
+		workspaceHandler.RegisterRoutes(protected, wsTplH, cacheService)
+
+		// 个人菜单偏好路由（/me/menu-preferences，menu-prefs.preference.* 权限码）
+		menuprefsHandler.RegisterRoutes(protected, menuPrefH, cacheService)
 
 		// 审计日志模块路由（/system/audit-logs，audit:read / audit:export / audit:archive / audit:report）
 		auditHandler.RegisterRoutes(protected, auditH, cacheService)

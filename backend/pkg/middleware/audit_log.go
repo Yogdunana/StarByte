@@ -151,6 +151,13 @@ func AuditLog(db *gorm.DB) gin.HandlerFunc {
 
 		c.Next()
 
+		// 业务事务内已写入审计（workspace-template 激活/删除）时跳过通用审计，
+		// 避免同一操作被记录两次。该标志只在业务事务成功提交后设置，
+		// 失败请求仍由本中间件记录。
+		if IsBusinessAudited(c) {
+			return
+		}
+
 		durationMs := int(time.Since(start).Milliseconds())
 		userIDStr := auth.GetUserID(c)
 		username := auth.GetUsername(c)
